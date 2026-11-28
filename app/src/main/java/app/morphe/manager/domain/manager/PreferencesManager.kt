@@ -247,6 +247,15 @@ class PreferencesManager(
     /** Policy applied to private downloaded base APKs after patching or installation. */
     val downloadAutoDeleteMode = enumPreference("download_auto_delete_mode", DownloadAutoDeleteMode.KEEP_MANUALLY)
 
+    val browserToolbarPosition = stringPreference("browser_toolbar_position", "TOP")
+    val browserAutoHideToolbar = booleanPreference("browser_auto_hide_toolbar", false)
+    val browserPullToRefresh = booleanPreference("browser_pull_to_refresh", true)
+    val browserDesktopModeDefault = booleanPreference("browser_desktop_mode_default", false)
+    val browserUserAgentMode = stringPreference("browser_user_agent_mode", "MOBILE")
+    val browserCustomUserAgent = stringPreference("browser_custom_user_agent", "")
+    val browserStartupPage = stringPreference("browser_startup_page", "DEFAULT_APK")
+    val browserCustomHomepage = stringPreference("browser_custom_homepage", "")
+
     /** Whether a batch queue asks the trusted helper for APKs that are missing or behind on its own. */
     val autoDownloadApkHelpersInBatch = booleanPreference("auto_download_apk_helpers_in_batch", false)
 
@@ -274,6 +283,13 @@ class PreferencesManager(
 
     /** Patch source list ordering mode */
     val sourceBundleSortMode = stringPreference("source_bundle_sort_mode", SourceBundleSortMode.MANUAL.name)
+
+    /** Last selected Sources filter. Stored by enum name so it survives process recreation. */
+    val sourceFilterMode = stringPreference("source_filter_mode", "ALL")
+
+    /** User-defined source groups serialized as a small JSON document. */
+    val customSourceGroups = stringPreference("custom_source_groups", "[]")
+    val sourceGroupFilter = stringPreference("source_group_filter", "ALL")
 
     /** On-disk cache of the remote source blocklist (JSON), so offline launches still enforce it. */
     val blocklistCache = stringPreference("blocklist_cache", "")
@@ -439,12 +455,23 @@ class PreferencesManager(
         val openApkDownloadHelperDirectly: Boolean? = null,
         val autoDownloadApkHelpersInBatch: Boolean? = null,
         val sourceBundleSortMode: String? = null,
+        val sourceFilterMode: String? = null,
+        val customSourceGroups: String? = null,
+        val sourceGroupFilter: String? = null,
         val saveOriginalApks: Boolean? = null,
         val savePatchedApks: Boolean? = null,
         val apkBrowserPreference: ApkBrowserPreference? = null,
         val apkBrowserDefaultUrl: String? = null,
         val apkBrowserAppDefaultUrls: Set<String>? = null,
         val downloadAutoDeleteMode: DownloadAutoDeleteMode? = null,
+        val browserToolbarPosition: String? = null,
+        val browserAutoHideToolbar: Boolean? = null,
+        val browserPullToRefresh: Boolean? = null,
+        val browserDesktopModeDefault: Boolean? = null,
+        val browserUserAgentMode: String? = null,
+        val browserCustomUserAgent: String? = null,
+        val browserStartupPage: String? = null,
+        val browserCustomHomepage: String? = null,
         val patcherCompletionSound: Boolean? = null,
         val patcherSuccessSoundUri: String? = null,
         val patcherErrorSoundUri: String? = null,
@@ -516,12 +543,23 @@ class PreferencesManager(
                 openApkDownloadHelperDirectly = openApkDownloadHelperDirectly.takeIf { patching },
                 autoDownloadApkHelpersInBatch = autoDownloadApkHelpersInBatch.takeIf { patching },
                 sourceBundleSortMode = sourceBundleSortMode.takeIf { sources },
+                sourceFilterMode = sourceFilterMode.takeIf { sources },
+                customSourceGroups = customSourceGroups.takeIf { sources },
+                sourceGroupFilter = sourceGroupFilter.takeIf { sources },
                 saveOriginalApks = saveOriginalApks.takeIf { patching },
                 savePatchedApks = savePatchedApks.takeIf { patching },
                 apkBrowserPreference = apkBrowserPreference.takeIf { patching },
                 apkBrowserDefaultUrl = apkBrowserDefaultUrl.takeIf { patching },
                 apkBrowserAppDefaultUrls = apkBrowserAppDefaultUrls.takeIf { patching },
                 downloadAutoDeleteMode = downloadAutoDeleteMode.takeIf { patching },
+                browserToolbarPosition = browserToolbarPosition.takeIf { patching },
+                browserAutoHideToolbar = browserAutoHideToolbar.takeIf { patching },
+                browserPullToRefresh = browserPullToRefresh.takeIf { patching },
+                browserDesktopModeDefault = browserDesktopModeDefault.takeIf { patching },
+                browserUserAgentMode = browserUserAgentMode.takeIf { patching },
+                browserCustomUserAgent = browserCustomUserAgent.takeIf { patching },
+                browserStartupPage = browserStartupPage.takeIf { patching },
+                browserCustomHomepage = browserCustomHomepage.takeIf { patching },
                 patcherCompletionSound = patcherCompletionSound.takeIf { patching },
                 patcherSuccessSoundUri = patcherSuccessSoundUri.takeIf { patching },
                 patcherErrorSoundUri = patcherErrorSoundUri.takeIf { patching },
@@ -580,12 +618,23 @@ class PreferencesManager(
         openApkDownloadHelperDirectly = openApkDownloadHelperDirectly.get(),
         autoDownloadApkHelpersInBatch = autoDownloadApkHelpersInBatch.get(),
         sourceBundleSortMode = sourceBundleSortMode.get(),
+        sourceFilterMode = sourceFilterMode.get(),
+        customSourceGroups = customSourceGroups.get(),
+        sourceGroupFilter = sourceGroupFilter.get(),
         saveOriginalApks = saveOriginalApks.get(),
         savePatchedApks = savePatchedApks.get(),
         apkBrowserPreference = apkBrowserPreference.get(),
         apkBrowserDefaultUrl = apkBrowserDefaultUrl.get(),
         apkBrowserAppDefaultUrls = apkBrowserAppDefaultUrls.get(),
         downloadAutoDeleteMode = downloadAutoDeleteMode.get(),
+        browserToolbarPosition = browserToolbarPosition.get(),
+        browserAutoHideToolbar = browserAutoHideToolbar.get(),
+        browserPullToRefresh = browserPullToRefresh.get(),
+        browserDesktopModeDefault = browserDesktopModeDefault.get(),
+        browserUserAgentMode = browserUserAgentMode.get(),
+        browserCustomUserAgent = browserCustomUserAgent.get(),
+        browserStartupPage = browserStartupPage.get(),
+        browserCustomHomepage = browserCustomHomepage.get(),
         patcherCompletionSound = patcherCompletionSound.get(),
         patcherSuccessSoundUri = patcherSuccessSoundUri.get(),
         patcherErrorSoundUri = patcherErrorSoundUri.get()
@@ -670,12 +719,23 @@ class PreferencesManager(
         snapshot.openApkDownloadHelperDirectly?.let { openApkDownloadHelperDirectly.value = it }
         snapshot.autoDownloadApkHelpersInBatch?.let { autoDownloadApkHelpersInBatch.value = it }
         snapshot.sourceBundleSortMode?.let { sourceBundleSortMode.value = it }
+        snapshot.sourceFilterMode?.let { sourceFilterMode.value = it }
+        snapshot.customSourceGroups?.let { customSourceGroups.value = it }
+        snapshot.sourceGroupFilter?.let { sourceGroupFilter.value = it }
         snapshot.saveOriginalApks?.let { saveOriginalApks.value = it }
         snapshot.savePatchedApks?.let { savePatchedApks.value = it }
         snapshot.apkBrowserPreference?.let { apkBrowserPreference.value = it }
         snapshot.apkBrowserDefaultUrl?.let { apkBrowserDefaultUrl.value = it }
         snapshot.apkBrowserAppDefaultUrls?.let { apkBrowserAppDefaultUrls.value = it }
         snapshot.downloadAutoDeleteMode?.let { downloadAutoDeleteMode.value = it }
+        snapshot.browserToolbarPosition?.let { browserToolbarPosition.value = it }
+        snapshot.browserAutoHideToolbar?.let { browserAutoHideToolbar.value = it }
+        snapshot.browserPullToRefresh?.let { browserPullToRefresh.value = it }
+        snapshot.browserDesktopModeDefault?.let { browserDesktopModeDefault.value = it }
+        snapshot.browserUserAgentMode?.let { browserUserAgentMode.value = it }
+        snapshot.browserCustomUserAgent?.let { browserCustomUserAgent.value = it }
+        snapshot.browserStartupPage?.let { browserStartupPage.value = it }
+        snapshot.browserCustomHomepage?.let { browserCustomHomepage.value = it }
         snapshot.patcherCompletionSound?.let { patcherCompletionSound.value = it }
         snapshot.patcherSuccessSoundUri?.let { patcherSuccessSoundUri.value = it }
         snapshot.patcherErrorSoundUri?.let { patcherErrorSoundUri.value = it }

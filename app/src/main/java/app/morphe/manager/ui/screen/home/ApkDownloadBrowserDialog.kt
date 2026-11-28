@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import app.morphe.manager.domain.installer.InstallerFileProvider
 import app.morphe.manager.ui.screen.shared.DialogHostScope
 import java.io.File
 
@@ -37,7 +38,9 @@ internal fun DialogHostScope.ApkDownloadBrowserDialog(
         if (result.resultCode == Activity.RESULT_OK) {
             val data = result.data
             val filePath = data?.getStringExtra(InAppBrowserActivity.EXTRA_RESULT_FILE_PATH)
-            val uri = filePath?.let { Uri.fromFile(File(it)) }
+            val uri = filePath?.let { path ->
+                runCatching { InstallerFileProvider.getUriForFile(context, File(path)) }.getOrNull()
+            }
                 ?: data?.getStringExtra(InAppBrowserActivity.EXTRA_RESULT_URI)?.let(Uri::parse)
             val url = data?.getStringExtra(InAppBrowserActivity.EXTRA_RESULT_URL)
             if (uri != null && !url.isNullOrBlank()) {

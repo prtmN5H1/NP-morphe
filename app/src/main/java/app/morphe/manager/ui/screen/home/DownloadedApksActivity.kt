@@ -2,9 +2,9 @@ package app.morphe.manager.ui.screen.home
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morphe.manager.MainActivity
 import app.morphe.manager.R
+import app.morphe.manager.domain.installer.InstallerFileProvider
 import app.morphe.manager.domain.manager.PreferencesManager
 import app.morphe.manager.domain.repository.ApkDownloadManager
 import app.morphe.manager.domain.repository.ApkDownloadRecord
@@ -57,6 +60,7 @@ import app.morphe.manager.ui.theme.ThemeStyle
 import app.morphe.manager.ui.theme.ThemeTraits
 import app.morphe.manager.ui.theme.resolveThemeStyle
 import app.morphe.manager.ui.screen.shared.AppIcon
+import app.morphe.manager.util.SOURCE_ARCHIVE_MIMETYPE
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -212,25 +216,32 @@ private fun DownloadCard(
     val context = LocalContext.current
     Card(
         Modifier.fillMaxWidth().then(
-            if (selectionMode && record.status == ApkDownloadStatus.COMPLETED) Modifier.clickable(onClick = onSelect) else Modifier
+            if (record.status == ApkDownloadStatus.COMPLETED) Modifier.clickable {
+                if (selectionMode) onSelect() else openForPatch(context, record)
+            } else Modifier
         )
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (selectionMode && record.status == ApkDownloadStatus.COMPLETED) {
                     Checkbox(checked = selected, onCheckedChange = { onSelect() })
                 }
-                AppIcon(
-                    modifier = Modifier.size(42.dp),
+                val archiveIcon = remember(record.appIconPath) {
+                    record.appIconPath?.let { path -> runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull() }
+                }
+                if (archiveIcon != null) {
+                    Image(archiveIcon, contentDescription = record.appLabel ?: record.fileName, modifier = Modifier.size(36.dp))
+                } else AppIcon(
+                    modifier = Modifier.size(36.dp),
                     packageName = record.packageName,
-                    contentDescription = record.fileName
+                    contentDescription = record.appLabel ?: record.fileName
                 )
                 Column(Modifier.weight(1f)) {
-                    Text(record.fileName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    record.packageName?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Text(record.appLabel?.takeIf(String::isNotBlank) ?: record.fileName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(record.fileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
-            Text("${statusLabel(record.status)} · ${formatBytes(record.downloadedBytes)}${if (record.totalBytes > 0) " / ${formatBytes(record.totalBytes)}" else ""}", style = MaterialTheme.typography.bodyMedium)
+            Text("${statusLabel(record.status)} · ${formatBytes(record.downloadedBytes)}${if (record.totalBytes > 0) " / ${formatBytes(record.totalBytes)}" else ""}", style = MaterialTheme.typography.bodySmall)
             if (record.status == ApkDownloadStatus.DOWNLOADING && record.bytesPerSecond > 0L) Text("${formatBytes(record.bytesPerSecond)}/s", style = MaterialTheme.typography.bodySmall)
             if (record.status in setOf(ApkDownloadStatus.DOWNLOADING, ApkDownloadStatus.QUEUED) && record.totalBytes > 0L) {
                 LinearProgressIndicator(
@@ -238,9 +249,9 @@ private fun DownloadCard(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (record.versionName != null || record.timestamp > 0L) {
+            if (record.versionName != null || record.versionCode != null || record.timestamp > 0L) {
                 val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(record.timestamp))
-                Text(listOfNotNull(record.versionName, formatBytes(File(record.filePath).takeIf(File::isFile)?.length() ?: record.downloadedBytes), date).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(listOfNotNull(record.versionName, record.versionCode?.let { "#$it" }, formatBytes(File(record.filePath).takeIf(File::isFile)?.length() ?: record.downloadedBytes), date).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             record.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -249,7 +260,6 @@ private fun DownloadCard(
                     ApkDownloadStatus.PAUSED -> Button(onClick = { ApkDownloadService.resume(context, record.id) }) { Text(stringResource(R.string.npmorphe_downloads_resume)) }
                     ApkDownloadStatus.FAILED -> Button(onClick = { ApkDownloadService.resume(context, record.id) }) { Text(stringResource(R.string.npmorphe_downloads_retry)) }
                     ApkDownloadStatus.COMPLETED -> {
-                        Button(onClick = { openForPatch(context, record) }) { Text(stringResource(R.string.npmorphe_downloads_load_to_patch)) }
                         TextButton(onClick = onSave) { Text(stringResource(R.string.npmorphe_downloads_save_copy)) }
                     }
                 }
@@ -262,10 +272,30 @@ private fun DownloadCard(
 private fun openForPatch(context: Context, record: ApkDownloadRecord) {
     val file = File(record.filePath)
     if (!file.isFile) return
+    val extension = file.extension.lowercase(Locale.ROOT)
+    val packageFile = extension in setOf("apk", "apkm", "apks", "xapk")
+    val sourceFile = extension in setOf("mpp", "nps", "morphe", "dnp", "np", "json", "txt", "zip")
+    if (!packageFile && !sourceFile) {
+        Toast.makeText(context, R.string.npmorphe_downloads_open_failed, Toast.LENGTH_SHORT).show()
+        return
+    }
+    val contentUri = runCatching { InstallerFileProvider.getUriForFile(context, file) }.getOrNull() ?: return
     val intent = Intent(context, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        setDataAndType(Uri.fromFile(file), "application/vnd.android.package-archive")
+        if (packageFile) {
+            action = Intent.ACTION_SEND
+            // Keep bundle formats out of MainActivity's source-archive MIME routing.
+            type = "application/vnd.android.package-archive"
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+        } else if (extension == "mpp") {
+            action = Intent.ACTION_VIEW
+            setDataAndType(contentUri, "application/octet-stream")
+        } else {
+            action = Intent.ACTION_SEND
+            type = SOURCE_ARCHIVE_MIMETYPE
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+        }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     runCatching { context.startActivity(intent) }
         .onFailure { Toast.makeText(context, R.string.npmorphe_downloads_open_failed, Toast.LENGTH_LONG).show() }

@@ -1,7 +1,11 @@
 package app.morphe.manager.domain.repository
 
 import android.app.Application
+import android.content.pm.PackageInfo
 import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,12 +49,15 @@ data class ApkDownloadRecord(
     val cookie: String?,
     val referer: String?,
     val error: String? = null,
-    val bytesPerSecond: Long = 0L
+    val bytesPerSecond: Long = 0L,
+    val appLabel: String? = null,
+    val versionCode: Long? = null,
+    val appIconPath: String? = null
 )
 
 /** Application-scoped private APK vault and resumable, three-slot HTTP downloader. */
 class ApkDownloadManager(
-    app: Application,
+    private val app: Application,
     private val client: OkHttpClient
 ) {
     private val root = File(app.filesDir, "downloaded_apks").apply { mkdirs() }
@@ -119,6 +127,7 @@ class ApkDownloadManager(
         val record = _downloads.value.firstOrNull { it.id == id } ?: return
         File(root, "$id.part").delete()
         if (deleteFile) File(record.filePath).delete()
+        if (deleteFile) record.appIconPath?.let { File(it).delete() }
         synchronized(gate) { publish(_downloads.value.filterNot { it.id == id }) }
     }
 
@@ -251,12 +260,125 @@ class ApkDownloadManager(
             if (count <= 0L) error("The downloaded file is empty")
             if (!part.hasZipHeader()) error("The downloaded file is not a valid APK or Android app bundle")
             if (!part.renameTo(destination)) error("Could not save the downloaded file")
+            val packageMetadata = inspectDownloadedPackage(destination, initial.id)
             update(initial.id) {
                 it.copy(fileName = finalName, filePath = destination.absolutePath, downloadedBytes = count,
                     totalBytes = if (total > 0L) total else count, status = ApkDownloadStatus.COMPLETED,
-                    error = null, bytesPerSecond = 0L)
+                    error = null, bytesPerSecond = 0L,
+                    packageName = it.packageName ?: packageMetadata.packageName,
+                    versionName = it.versionName ?: packageMetadata.versionName,
+                    appLabel = packageMetadata.appLabel,
+                    versionCode = packageMetadata.versionCode,
+                    appIconPath = packageMetadata.appIconPath)
             }
         }
+    }
+
+    private data class PackageMetadata(
+        val packageName: String? = null,
+        val versionName: String? = null,
+        val versionCode: Long? = null,
+        val appLabel: String? = null,
+        val appIconPath: String? = null
+    )
+
+    private fun inspectDownloadedPackage(file: File, id: String): PackageMetadata {
+        var packageName: String? = null
+        var versionName: String? = null
+        var versionCode: Long? = null
+        var appLabel: String? = null
+        var apkFile = file
+        var extractedBase: File? = null
+        val extension = file.extension.lowercase()
+        if (extension in setOf("apkm", "apks", "xapk")) {
+            runCatching {
+                ZipFile(file).use { zip ->
+                    val entries = zip.entries().asSequence().toList()
+                    val metadataEntry = entries.firstOrNull {
+                        it.name.substringAfterLast('/').lowercase() in setOf("info.json", "manifest.json")
+                    }
+                    metadataEntry?.let { entry ->
+                        val json = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                        runCatching { org.json.JSONObject(json) }.getOrNull()?.let { root ->
+                            packageName = root.findString("packageName", "package_name", "package", "applicationId")
+                            versionName = root.findString("versionName", "version_name", "version")
+                            versionCode = root.findString("versionCode", "version_code")?.toLongOrNull()
+                            appLabel = root.findString("appName", "app_name", "appLabel", "name", "title")
+                        }
+                    }
+                    val baseEntry = entries.firstOrNull { it.name.substringAfterLast('/').equals("base.apk", true) }
+                    if (baseEntry != null && baseEntry.size in 1..(512L * 1024L * 1024L)) {
+                        val temp = File(app.cacheDir, "download-base-$id.apk")
+                        zip.getInputStream(baseEntry).use { input ->
+                            temp.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        extractedBase = temp
+                        apkFile = temp
+                    }
+                }
+            }
+        }
+        val archiveInfo = packageInfo(apkFile)
+        archiveInfo?.let { info ->
+            packageName = packageName ?: info.packageName
+            versionName = versionName ?: info.versionName
+            versionCode = versionCode ?: runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+            }.getOrNull()
+            val applicationInfo = info.applicationInfo
+            if (applicationInfo != null) {
+                applicationInfo.sourceDir = apkFile.absolutePath
+                applicationInfo.publicSourceDir = apkFile.absolutePath
+                appLabel = appLabel ?: runCatching { app.packageManager.getApplicationLabel(applicationInfo).toString() }.getOrNull()
+                val iconPath = runCatching {
+                    val drawable = app.packageManager.getApplicationIcon(applicationInfo)
+                    saveIcon(drawable, id)
+                }.getOrNull()
+                extractedBase?.delete()
+                return PackageMetadata(packageName, versionName, versionCode, appLabel, iconPath)
+            }
+        }
+        extractedBase?.delete()
+        if (packageName.isNullOrBlank()) {
+            packageName = Regex("(?i)([a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*){1,})")
+                .find(file.nameWithoutExtension)?.groupValues?.getOrNull(1)
+        }
+        return PackageMetadata(packageName, versionName, versionCode, appLabel, null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageInfo(file: File): PackageInfo? =
+        runCatching { app.packageManager.getPackageArchiveInfo(file.absolutePath, 0) }.getOrNull()
+
+    private fun saveIcon(drawable: Drawable, id: String): String? = runCatching {
+        val width = drawable.intrinsicWidth.coerceIn(1, 256)
+        val height = drawable.intrinsicHeight.coerceIn(1, 256)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, width, height)
+        drawable.draw(canvas)
+        val iconDirectory = File(root, "icons").apply { mkdirs() }
+        val iconFile = File(iconDirectory, "$id.png")
+        iconFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        iconFile.absolutePath
+    }.getOrNull()
+
+    private fun org.json.JSONObject.findString(vararg names: String): String? {
+        val target = names.map { it.lowercase().replace("_", "") }.toSet()
+        keys().forEach { key ->
+            val value = opt(key)
+            if (key.lowercase().replace("_", "") in target && value is String && value.isNotBlank()) return value
+            if (key.lowercase().replace("_", "") in target && value is Number) return value.toLong().toString()
+            if (value is org.json.JSONObject) value.findString(*names)?.let { return it }
+            if (value is org.json.JSONArray) {
+                for (index in 0 until value.length()) {
+                    val child = value.opt(index)
+                    if (child is org.json.JSONObject) child.findString(*names)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     private fun update(id: String, transform: (ApkDownloadRecord) -> ApkDownloadRecord) {
@@ -277,23 +399,31 @@ class ApkDownloadManager(
             val record = json.toRecord() ?: return@mapNotNull null
             val file = File(record.filePath)
             if (!file.canonicalPath.startsWith(root.canonicalPath + File.separator)) return@mapNotNull null
+            val allowedIconRoot = File(root, "icons").canonicalPath + File.separator
+            val safeIconPath = record.appIconPath?.takeIf { path ->
+                runCatching { File(path).canonicalPath.startsWith(allowedIconRoot) && File(path).isFile }.getOrDefault(false)
+            }
             val partial = File(root, "${record.id}.part")
             when {
                 record.status == ApkDownloadStatus.COMPLETED && !file.isFile -> null
                 record.status in setOf(ApkDownloadStatus.DOWNLOADING, ApkDownloadStatus.QUEUED) -> record.copy(
                     status = ApkDownloadStatus.PAUSED,
                     downloadedBytes = partial.length(),
-                    error = null
+                    error = null,
+                    appIconPath = safeIconPath
                 )
-                else -> record
+                else -> record.copy(appIconPath = safeIconPath)
             }
         }
         val retainedFiles = records.filter { it.status == ApkDownloadStatus.COMPLETED }.map { File(it.filePath).canonicalPath }.toSet()
+        val retainedIcons = records.mapNotNull { it.appIconPath?.let { path -> runCatching { File(path).canonicalPath }.getOrNull() } }.toSet()
         val retainedPartIds = records.filter { it.status != ApkDownloadStatus.COMPLETED }.map(ApkDownloadRecord::id).toSet()
         root.listFiles().orEmpty().filter { it != metadataFile }.forEach { file ->
             val keepCompleted = file.isFile && file.canonicalPath in retainedFiles
             val keepPartial = file.isFile && file.name.endsWith(".part") && file.name.removeSuffix(".part") in retainedPartIds
-            if (!keepCompleted && !keepPartial) file.deleteRecursively()
+            val keepIcon = file.isFile && file.canonicalPath in retainedIcons
+            val keepIconDirectory = file.isDirectory && file.name == "icons" && file.listFiles().orEmpty().any { it.canonicalPath in retainedIcons }
+            if (!keepCompleted && !keepPartial && !keepIcon && !keepIconDirectory) file.deleteRecursively()
         }
         records
     }.getOrDefault(emptyList())
@@ -304,6 +434,7 @@ class ApkDownloadManager(
         put("totalBytes", totalBytes); put("status", status.name); put("timestamp", timestamp)
         put("userAgent", userAgent); put("cookie", cookie); put("referer", referer); put("error", error)
         put("bytesPerSecond", bytesPerSecond)
+        put("appLabel", appLabel); put("versionCode", versionCode); put("appIconPath", appIconPath)
     }
 
     private fun JSONObject.toRecord(): ApkDownloadRecord? = runCatching {
@@ -312,7 +443,9 @@ class ApkDownloadManager(
             optString("versionName").takeIf(String::isNotBlank), getString("sourceUrl"), optLong("downloadedBytes"),
             optLong("totalBytes", -1L), ApkDownloadStatus.valueOf(getString("status")), optLong("timestamp"),
             optString("userAgent"), optString("cookie").takeIf(String::isNotBlank), optString("referer").takeIf(String::isNotBlank),
-            optString("error").takeIf(String::isNotBlank), optLong("bytesPerSecond")
+            optString("error").takeIf(String::isNotBlank), optLong("bytesPerSecond"),
+            optString("appLabel").takeIf(String::isNotBlank), optLong("versionCode").takeIf { has("versionCode") },
+            optString("appIconPath").takeIf(String::isNotBlank)
         )
     }.getOrNull()
 

@@ -92,7 +92,8 @@ fun ListOptionsPanel(
     visible: Boolean,
     sections: List<ListOptionSection<*>>,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    additionalContent: @Composable ColumnScope.() -> Unit = {}
 ) {
     // Index of the section whose menu is open, if any
     var openSection by remember { mutableStateOf<Int?>(null) }
@@ -122,6 +123,7 @@ fun ListOptionsPanel(
                     onCloseMenu = { openSection = null }
                 )
             }
+            additionalContent()
         }
     }
 }

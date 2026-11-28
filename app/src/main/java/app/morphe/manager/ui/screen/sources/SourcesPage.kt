@@ -82,6 +82,25 @@ import java.util.Locale
 /** Enough placeholder rows to fill the page on open without implying a count. */
 private val SourceShimmerRows = (0 until 4).toList()
 
+private data class CustomSourceGroup(val id: String, val name: String, val sourceUids: Set<Int>)
+
+private fun readCustomSourceGroups(raw: String): List<CustomSourceGroup> = runCatching {
+    val array = org.json.JSONArray(raw)
+    (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull null
+        val id = item.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val name = item.optString("name").trim().takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val sourceIds = item.optJSONArray("sourceUids") ?: org.json.JSONArray()
+        CustomSourceGroup(id, name, (0 until sourceIds.length()).mapNotNull { sourceIds.optInt(it, Int.MIN_VALUE).takeIf { uid -> uid != Int.MIN_VALUE } }.toSet())
+    }
+}.getOrDefault(emptyList())
+
+private fun writeCustomSourceGroups(groups: List<CustomSourceGroup>): String = org.json.JSONArray().apply {
+    groups.forEach { group ->
+        put(org.json.JSONObject().put("id", group.id).put("name", group.name).put("sourceUids", org.json.JSONArray(group.sourceUids.toList())))
+    }
+}.toString()
+
 /**
  * The sources page of the main screen: every patch source as a card folding out its details and
  * actions, searched from the page's header, sorted and filtered from a panel docked under the list,
@@ -345,6 +364,21 @@ private fun SourcesPageContent(
     val activeUpdateUids by patchBundleRepository.activeUpdateUidsFlow.collectAsStateWithLifecycle(emptySet())
     val metadataFetchErrors by patchBundleRepository.metadataFetchErrors.collectAsStateWithLifecycle(emptyMap())
     val experimentalVersionsEnabled by prefs.bundleExperimentalVersionsEnabled.getAsState()
+    val sourceFilterPreference by prefs.sourceFilterMode.getAsState()
+    val sourceGroupsPreference by prefs.customSourceGroups.getAsState()
+    val sourceGroupFilter by prefs.sourceGroupFilter.getAsState()
+    val sourceGroups = remember(sourceGroupsPreference) { readCustomSourceGroups(sourceGroupsPreference) }
+    val activeSourceGroup = remember(sourceGroups, sourceGroupFilter) {
+        sourceGroups.firstOrNull { it.id == sourceGroupFilter }
+    }
+    LaunchedEffect(sourceGroupFilter, sourceGroups) {
+        if (sourceGroupFilter != "ALL" && activeSourceGroup == null) prefs.sourceGroupFilter.update("ALL")
+    }
+    var showSourceGroupEditor by rememberSaveable { mutableStateOf(false) }
+    var sourceGroupMenuExpanded by remember { mutableStateOf(false) }
+    var editingSourceGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourceGroupName by rememberSaveable { mutableStateOf("") }
+    var sourceGroupUids by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val autoUpdatesDisabled by prefs.bundleAutoUpdatesDisabled.getAsState()
     val loadingPausedUids by prefs.bundleLoadingPaused.getAsState()
     val versionPins by prefs.bundleVersionPins.getAsState()
@@ -386,11 +420,12 @@ private fun SourcesPageContent(
     val isSearchable = sources.size >= 2
     val hasListOptions = sources.isNotEmpty()
     val search = rememberSearchFieldState(searchable = isSearchable)
-    var sourceFilter by rememberSaveable { mutableStateOf(SourceFilterMode.ALL) }
+    val sourceFilter = remember(sourceFilterPreference) {
+        runCatching { SourceFilterMode.valueOf(sourceFilterPreference) }.getOrDefault(SourceFilterMode.ALL)
+    }
     LaunchedEffect(hasListOptions) {
         if (!hasListOptions) {
             state.isListOptionsOpen = false
-            sourceFilter = SourceFilterMode.ALL
         }
     }
     // Expanded state lifted out of LazyColumn so it survives scroll-off-screen recomposition
@@ -452,10 +487,10 @@ private fun SourcesPageContent(
     }
     val filteredSources = remember(
         orderedSources, sourceFilter, blockedSources, metadataFetchErrors, autoUpdatesDisabled, loadingPausedUids,
-        appCounts
+        appCounts, activeSourceGroup
     ) {
         orderedSources.filter { source ->
-            sourceFilter.matches(
+            (activeSourceGroup == null || source.uid in activeSourceGroup.sourceUids) && sourceFilter.matches(
                 source = source,
                 blocked = source.uid in blockedSources,
                 unreachable = source.uid in metadataFetchErrors,
@@ -595,6 +630,17 @@ private fun SourcesPageContent(
     val searchLabel = stringResource(R.string.sources_search)
     val manualSortHint = stringResource(R.string.sources_sort_manual_hint)
 
+    fun editSourceGroup(group: CustomSourceGroup?) {
+        editingSourceGroupId = group?.id
+        sourceGroupName = group?.name.orEmpty()
+        sourceGroupUids = group?.sourceUids.orEmpty()
+        showSourceGroupEditor = true
+    }
+
+    fun persistSourceGroups(groups: List<CustomSourceGroup>) {
+        scope.launch { prefs.customSourceGroups.update(writeCustomSourceGroups(groups)) }
+    }
+
     // What the options panel offers
     val listOptions = listOf(
         listOptionSection(
@@ -605,7 +651,7 @@ private fun SourcesPageContent(
         },
         listOptionSection(
             R.string.filter, MaterialSymbols.Rounded.Filter_list, sourceFilter, SourceFilterMode.ALL
-        ) { sourceFilter = it }
+        ) { selected -> scope.launch { prefs.sourceFilterMode.update(selected.name) } }
     )
 
     val reorder = if (state.isReordering) {
@@ -663,7 +709,34 @@ private fun SourcesPageContent(
                 visible = state.isListOptionsOpen,
                 sections = listOptions,
                 onClose = { state.isListOptionsOpen = false },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                additionalContent = {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Defaults.SpaceMedium)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.npmorphe_source_groups_filter), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Box {
+                                TextButton(onClick = { sourceGroupMenuExpanded = true }) {
+                                    Text(activeSourceGroup?.name ?: stringResource(R.string.npmorphe_source_groups_all), maxLines = 1)
+                                }
+                                DropdownMenu(expanded = sourceGroupMenuExpanded, onDismissRequest = { sourceGroupMenuExpanded = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.npmorphe_source_groups_all)) },
+                                        onClick = { sourceGroupMenuExpanded = false; scope.launch { prefs.sourceGroupFilter.update("ALL") } }
+                                    )
+                                    sourceGroups.forEach { group ->
+                                        DropdownMenuItem(
+                                            text = { Text(group.name) },
+                                            onClick = { sourceGroupMenuExpanded = false; scope.launch { prefs.sourceGroupFilter.update(group.id) } }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(onClick = { editSourceGroup(null) }) {
+                            Text(stringResource(R.string.npmorphe_source_groups_manage))
+                        }
+                    }
+                }
             )
             SourcesSelectionBar(
                 state = state,
@@ -937,6 +1010,72 @@ private fun SourcesPageContent(
                 onDelete(bundles)
                 bundlesToDelete.value = emptyList()
                 state.exitSelection()
+            }
+        )
+    }
+
+    if (showSourceGroupEditor) {
+        AlertDialog(
+            onDismissRequest = { showSourceGroupEditor = false },
+            title = { Text(stringResource(R.string.npmorphe_source_groups_title)) },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = sourceGroupName,
+                        onValueChange = { sourceGroupName = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.npmorphe_source_groups_name)) },
+                        singleLine = true
+                    )
+                    sourceGroups.forEach { group ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(group.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { editSourceGroup(group) }) { Text(stringResource(R.string.rename)) }
+                            TextButton(onClick = {
+                                persistSourceGroups(sourceGroups.filterNot { it.id == group.id })
+                                if (sourceGroupFilter == group.id) scope.launch { prefs.sourceGroupFilter.update("ALL") }
+                            }) { Text(stringResource(R.string.delete)) }
+                        }
+                    }
+                    HorizontalDivider()
+                    Text(stringResource(R.string.sources), style = MaterialTheme.typography.titleSmall)
+                    sources.forEach { source ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Checkbox(
+                                checked = source.uid in sourceGroupUids,
+                                onCheckedChange = { checked ->
+                                    sourceGroupUids = if (checked) sourceGroupUids + source.uid else sourceGroupUids - source.uid
+                                }
+                            )
+                            Text(source.displayTitle, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = sourceGroupName.isNotBlank(),
+                    onClick = {
+                        val id = editingSourceGroupId ?: java.util.UUID.randomUUID().toString()
+                        val group = CustomSourceGroup(id, sourceGroupName.trim(), sourceGroupUids)
+                        persistSourceGroups(sourceGroups.filterNot { it.id == id } + group)
+                        editingSourceGroupId = null
+                        sourceGroupName = ""
+                        sourceGroupUids = emptySet()
+                        showSourceGroupEditor = false
+                    }
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    editingSourceGroupId = null
+                    sourceGroupName = ""
+                    sourceGroupUids = emptySet()
+                    showSourceGroupEditor = false
+                }) { Text(stringResource(android.R.string.cancel)) }
             }
         )
     }

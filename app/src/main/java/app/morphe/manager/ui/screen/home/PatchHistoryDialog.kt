@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
@@ -90,7 +91,7 @@ internal fun PatchHistoryContent(
         entries.filter { query.isBlank() || it.appName.contains(query, true) || it.packageName.contains(query, true) ||
             it.outputVersionName.orEmpty().contains(query, true) || it.patchSources.any { source -> source.contains(query, true) } }
     }
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)) {
+    Column(modifier = modifier.fillMaxWidth().widthIn(max = 740.dp), verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query,
@@ -118,7 +119,8 @@ internal fun PatchHistoryContent(
     LazyColumn(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = 560.dp),
+            .widthIn(max = 740.dp)
+            .heightIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)
     ) {
         val sortedEntries = filteredEntries.sortedByDescending { it.patchCompletedAtMillis }

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morphe.manager.R
+import app.morphe.manager.domain.installer.InstallerFileProvider
 import app.morphe.manager.domain.bundles.BundleSourceType
 import app.morphe.manager.domain.bundles.BundledAppTarget
 import app.morphe.manager.domain.bundles.JsonPatchBundle
@@ -201,6 +202,7 @@ private fun DialogHostScope.PatchFlowDialog(
     apkDownloadHelpers: ApkDownloadHelperOffer,
     onTrustApkDownloadHelpers: () -> Unit
 ) {
+    val context = LocalContext.current
     var inAppBrowserUrl by rememberSaveable { mutableStateOf<String?>(null) }
     // Held so a dialog leaves as it stood, color included, as the run is let go of while it closes
     val session = held(flow.session)
@@ -229,7 +231,7 @@ private fun DialogHostScope.PatchFlowDialog(
         HomeDialog.ApkAvailability -> {
             val activeSession = session ?: return
             val cachedBaseApk = InAppBrowserActivity.findLatestDownloadedBaseApk(
-                LocalContext.current,
+                context,
                 activeSession.packageName,
                 activeSession.selectedVersion?.target?.version
             )
@@ -254,7 +256,7 @@ private fun DialogHostScope.PatchFlowDialog(
                 onUseSaved = flow::handleSavedApkSelection,
                 onUseDownloaded = { downloaded ->
                     flow.handleBrowserApkDownloaded(
-                        Uri.fromFile(downloaded.file),
+                        InstallerFileProvider.getUriForFile(context, downloaded.file),
                         downloaded.sourceUrl.orEmpty(),
                         downloadManagerId = null
                     )
