@@ -511,7 +511,8 @@ class ImportExportViewModel(
                 val existing = patchBundleRepository.sources.value.filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
                     .map { normalizeSourceKey(it.endpoint) }.toSet()
                 patchBundleRepository.importCustomBundles(importedArchive.sources, PatchBundleRepository.ImportMode.Merge)
-                importedArchive.sourceGroup?.let(::applyImportedSourceGroup)
+                val singleFileGroup = importedArchive.sourceGroup
+                if (singleFileGroup != null) applyImportedSourceGroup(singleFileGroup)
                 val after = patchBundleRepository.sources.value.filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
                     .map { normalizeSourceKey(it.endpoint) }.toSet()
                 publishSourceImportReport(importedArchive.sources.map { snapshot ->
@@ -665,7 +666,8 @@ class ImportExportViewModel(
                     PatchBundleRepository.ImportMode.Merge,
                     embeddedArtifacts = parsed.second,
                 )
-                parsed.first.sourceGroup?.let(::applyImportedSourceGroup)
+                val archiveGroup = parsed.first.sourceGroup
+                if (archiveGroup != null) applyImportedSourceGroup(archiveGroup)
                 val after = patchBundleRepository.sources.value.filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
                     .map { normalizeSourceKey(it.endpoint) }.toSet()
                 publishSourceImportReport(archiveSources.map { snapshot ->

@@ -136,7 +136,8 @@ class BrowserDataRepository(
     }
 
     fun updateUserScript(id: String, raw: String): BrowserUserScript {
-        val updated = parseUserScript(raw).copy(id = id)
+        val fallbackName = state.value.userScripts.firstOrNull { it.id == id }?.name ?: "User script"
+        val updated = parseUserScript(raw, fallbackName).copy(id = id)
         mutate { current -> current.copy(userScripts = current.userScripts.map { if (it.id == id) updated else it }) }
         return updated
     }

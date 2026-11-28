@@ -181,8 +181,8 @@ class InAppBrowserActivity : ComponentActivity() {
                     val record = records.firstOrNull { it.id in activeDownloadIds } ?: return@collect
                     activeDownloadId = record.id
                     when (record.status) {
-                        ApkDownloadStatus.QUEUED, ApkDownloadStatus.DOWNLOADING -> updateDownloadIndicator()
-                        ApkDownloadStatus.PAUSED -> updateDownloadIndicator()
+                        ApkDownloadStatus.QUEUED, ApkDownloadStatus.DOWNLOADING -> updateNavigationButtons()
+                        ApkDownloadStatus.PAUSED -> updateNavigationButtons()
                         ApkDownloadStatus.FAILED -> {
                             activeDownloadIds.remove(record.id)
                             activeDownloadId = null
@@ -616,9 +616,11 @@ class InAppBrowserActivity : ComponentActivity() {
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val bookmarked = browserData.state.value.bookmarks.firstOrNull { it.url == currentUrl }
-        val shortcutActions = listOf(
+        val shortcutActions: List<Pair<String, Triple<ImageVector, String, () -> Unit>>> = listOf(
             "FORWARD" to Triple(MaterialSymbols.Rounded.Arrow_forward, getString(R.string.npmorphe_apk_browser_forward)) {
-                if (browserWebView?.canGoForward() == true) browserWebView?.goForward()
+                val webView = browserWebView
+                if (webView?.canGoForward() == true) webView.goForward()
+                Unit
             },
             "BOOKMARK" to Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.npmorphe_browser_bookmarks_title)) {
                 if (bookmarked == null) {
@@ -634,6 +636,7 @@ class InAppBrowserActivity : ComponentActivity() {
             },
             "REFRESH" to Triple(MaterialSymbols.Rounded.Refresh, getString(R.string.refresh)) {
                 if (pageLoading) browserWebView?.stopLoading() else browserWebView?.reload()
+                Unit
             },
             "SHARE" to Triple(MaterialSymbols.Rounded.Share, getString(R.string.share)) { shareUrls(listOf(currentUrl)) }
         )
@@ -722,12 +725,12 @@ class InAppBrowserActivity : ComponentActivity() {
                     val urls = selectedIndexes.mapNotNull { browserTabs.getOrNull(it)?.url }.distinct()
                     dialog.dismiss()
                     shareUrls(urls)
-                }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), dp(6), dp(6) })
+                }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), dp(6), dp(6)) })
                 selectionActions.addView(actionChip(MaterialSymbols.Rounded.Close, getString(R.string.npmorphe_browser_tab_close_selected)) {
                     val closing = selectedIndexes.sortedDescending()
                     dialog.dismiss()
                     closing.forEach(::closeTab)
-                }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), 0, dp(6) })
+                }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), 0, dp(6)) })
             }
             browserTabs.toList().forEachIndexed { index, tab ->
                 val url = tab.url.orEmpty()
