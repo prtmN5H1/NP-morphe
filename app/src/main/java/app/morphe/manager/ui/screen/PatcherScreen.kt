@@ -140,52 +140,6 @@ private fun PatcherScreenContent(
         }
     }
 
-    // Get output file from viewModel
-    val outputFile = patcherViewModel.outputFile
-
-    // A build that answers to a package name of its own installs beside the app instead of
-    // updating it, so every install path waits here until the user has been told once
-    var renameConfirmed by rememberSaveable { mutableStateOf(false) }
-    var renameDeclined by remember { mutableStateOf(false) }
-    var heldInstall by remember { mutableStateOf<HeldInstall?>(null) }
-
-    suspend fun startInstall(install: () -> Unit) {
-        // A fresh attempt supersedes whatever the user answered to the previous one
-        renameDeclined = false
-        val warning = if (renameConfirmed) null else patcherViewModel.renameWarning()
-        if (warning == null) {
-            install()
-        } else {
-            heldInstall = HeldInstall(warning, install)
-        }
-    }
-
-    // A mount, or an install that checks for a rename first. Started on its own after patching,
-    // an install clears a conflict by itself, since nobody is there to answer for it
-    suspend fun installPatchedApp(automatic: Boolean) {
-        patcherViewModel.onInstallStarted()
-        if (usingMountInstall) {
-            installViewModel.installMount(
-                outputFile = outputFile,
-                inputFile = patcherViewModel.inputFile,
-                inputIsTemporary = patcherViewModel.inputFileIsDisposable,
-                packageName = patcherViewModel.packageName,
-                onPersistApp = patcherViewModel::persistPatchedApp,
-                downloadManagerId = patcherViewModel.downloadManagerId
-            )
-        } else {
-            startInstall {
-                installViewModel.install(
-                    outputFile = outputFile,
-                    originalPackageName = patcherViewModel.packageName,
-                    onPersistApp = patcherViewModel::persistPatchedApp,
-                    autoUninstallOnConflict = automatic,
-                    downloadManagerId = patcherViewModel.downloadManagerId
-                )
-            }
-        }
-    }
-
     val patchesProgress = patcherViewModel.patchesProgress
     val unknownErrorText = stringResource(R.string.patcher_unknown_error)
 
@@ -242,6 +196,9 @@ private fun PatcherScreenContent(
     LaunchedEffect(installState, targetInstalledPackage) {
         if (installState is InstallViewModel.InstallState.Installed) {
             patcherViewModel.postPatchPrompts.trigger()
+            patcherViewModel.downloadManagerId?.let { downloadId ->
+                context.getSystemService(android.app.DownloadManager::class.java)?.remove(downloadId)
+            }
             appLinksStatus = appLinksManager.getStatus(targetInstalledPackage)
         }
         if (installState is InstallViewModel.InstallState.Conflict && autoHandleConflict) {

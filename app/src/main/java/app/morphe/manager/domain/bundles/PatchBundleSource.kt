@@ -26,6 +26,17 @@ import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 
+/** Local file header of a zip archive, the container both patch bundles and APKs use. */
+private val ZIP_HEADER = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+
+/** Whether the file starts with a zip local file header. */
+private fun File.hasZipHeader(): Boolean = runCatching {
+    inputStream().use { input ->
+        val header = ByteArray(ZIP_HEADER.size)
+        input.read(header) == header.size && header.contentEquals(ZIP_HEADER)
+    }
+}.getOrDefault(false)
+
 /**
  * Values of [PatchBundleSource.PATCH_SOURCE_HEADER] and
  * [PatchBundleSource.PATCH_SOURCE_VERSION_HEADER], see [PatchBundleSource.patchSourceHeaders].

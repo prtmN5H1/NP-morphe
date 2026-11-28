@@ -1644,7 +1644,8 @@ class PatchBundleRepository(
 
             val (cancelledCount, remaining) = cancelRemoteUpdates(remoteUids)
             updateProgressAfterRemoval(cancelledCount, remaining)
-            awaitCurrentUpdateJob()
+            val currentUpdateJob = updateJobMutex.withLock { updateJob }
+            currentUpdateJob?.join()
 
             try {
                 dispatchAction("Pause source loading", await = true) { state ->
