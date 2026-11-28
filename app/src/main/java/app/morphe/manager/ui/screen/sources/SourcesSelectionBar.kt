@@ -52,6 +52,7 @@ internal fun SourcesSelectionBar(
     onSetExperimentalVersions: (List<PatchBundleSource>, Boolean) -> Unit,
     onSetAutoUpdate: (List<PatchBundleSource>, Boolean) -> Unit,
     onSetLoadingPaused: (List<PatchBundleSource>, Boolean) -> Unit,
+    onGroup: (List<PatchBundleSource>) -> Unit,
     onShare: (List<RemotePatchBundle>) -> Unit,
     onExport: (List<RemotePatchBundle>) -> Unit,
     onSelectVersions: (List<JsonPatchBundle>) -> Unit,
@@ -152,6 +153,14 @@ internal fun SourcesSelectionBar(
                 onSet = onSetLoadingPaused
             )
         }
+        add(
+            SelectionAction(
+                icon = MaterialSymbols.Rounded.Group,
+                label = stringResource(R.string.npmorphe_source_groups_filter),
+                onClick = acting { onGroup(selected) },
+                enabled = selected.isNotEmpty()
+            )
+        )
         add(
             SelectionAction(
                 icon = MaterialSymbols.Rounded.Share,

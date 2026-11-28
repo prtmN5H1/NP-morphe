@@ -34,6 +34,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -48,6 +56,8 @@ import app.morphe.manager.domain.repository.BrowserDataRepository
 import app.morphe.manager.domain.repository.UserScriptRunAt
 import app.morphe.manager.service.ApkDownloadService
 import app.morphe.manager.util.APK_BROWSER_DEFAULT_URL
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,6 +89,7 @@ class InAppBrowserActivity : ComponentActivity() {
     private var desktopMode = false
     private var defaultDesktopMode = false
     private var toolbarPosition = "TOP"
+    private var quickActions = setOf("FORWARD", "BOOKMARK", "DOWNLOADS", "REFRESH", "SHARE")
     private var autoHideToolbar = false
     private var pullToRefreshEnabled = true
     private var userAgentMode = "MOBILE"
@@ -91,12 +102,14 @@ class InAppBrowserActivity : ComponentActivity() {
     private var bottomDownloadStatus: TextView? = null
     private var toolbarDownloadStatus: TextView? = null
     private var tabCounter: TextView? = null
-    private var reloadButton: TextView? = null
+    private var refreshIndicator: ProgressBar? = null
+    private var reloadButton: View? = null
     private var downloadCard: LinearLayout? = null
     private var downloadNameView: TextView? = null
     private var downloadProgressView: ProgressBar? = null
     private var downloadDetailsView: TextView? = null
     private var pageLoading = false
+    private val loadingUiState = mutableStateOf(false)
     private var currentUrl = ""
     private var previousSafeUrl: String? = null
     private var recoveringCacheMiss = false
@@ -112,6 +125,7 @@ class InAppBrowserActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         window.statusBarColor = Color.rgb(18, 18, 18)
         window.navigationBarColor = Color.rgb(25, 25, 25)
         window.decorView.systemUiVisibility = 0
@@ -132,6 +146,7 @@ class InAppBrowserActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             toolbarPosition = preferences.browserToolbarPosition.get()
+            quickActions = preferences.browserQuickActions.get()
             autoHideToolbar = preferences.browserAutoHideToolbar.get()
             pullToRefreshEnabled = preferences.browserPullToRefresh.get()
             userAgentMode = preferences.browserUserAgentMode.get()
@@ -166,12 +181,11 @@ class InAppBrowserActivity : ComponentActivity() {
                     val record = records.firstOrNull { it.id in activeDownloadIds } ?: return@collect
                     activeDownloadId = record.id
                     when (record.status) {
-                        ApkDownloadStatus.QUEUED, ApkDownloadStatus.DOWNLOADING -> showDownloadCard(record.fileName, record.downloadedBytes, record.totalBytes, record.bytesPerSecond.toDouble())
-                        ApkDownloadStatus.PAUSED -> downloadDetailsView?.text = getString(R.string.npmorphe_downloads_paused)
+                        ApkDownloadStatus.QUEUED, ApkDownloadStatus.DOWNLOADING -> updateDownloadIndicator()
+                        ApkDownloadStatus.PAUSED -> updateDownloadIndicator()
                         ApkDownloadStatus.FAILED -> {
                             activeDownloadIds.remove(record.id)
                             activeDownloadId = null
-                            downloadDetailsView?.text = record.error ?: getString(R.string.npmorphe_browser_download_failed)
                             Toast.makeText(this@InAppBrowserActivity, record.error ?: getString(R.string.npmorphe_browser_download_failed), Toast.LENGTH_LONG).show()
                             updateNavigationButtons()
                         }
@@ -190,7 +204,6 @@ class InAppBrowserActivity : ComponentActivity() {
                                 })
                                 finish()
                             } else {
-                                downloadCard?.visibility = View.GONE
                                 Toast.makeText(this@InAppBrowserActivity, R.string.npmorphe_downloaded_apk_saved, Toast.LENGTH_SHORT).show()
                                 updateNavigationButtons()
                             }
@@ -205,7 +218,23 @@ class InAppBrowserActivity : ComponentActivity() {
         super.onResume()
         if (browserWebView == null || isFinishing || isDestroyed) return
         lifecycleScope.launch {
+            val nextStartupPage = preferences.browserStartupPage.get()
+            val packageId = targetPackageName
+            val appDefault = packageId?.let { findAppDefaultUrl(preferences.apkBrowserAppDefaultUrls.get(), it) }
+            val globalDefault = preferences.apkBrowserDefaultUrl.get().takeIf(String::isNotBlank)
+            val savedDefault = (appDefault ?: globalDefault)
+                ?.let { normalizeApkBrowserAddress(expandApkBrowserTemplate(it, appName, packageId, requestedVersion)) }
+            val suppliedUrl = intent.getStringExtra(EXTRA_INITIAL_URL).orEmpty()
+                .takeIf(::isHttpAddress)
+                ?.let { normalizeApkBrowserAddress(expandApkBrowserTemplate(it, appName, packageId, requestedVersion)) }
+            val builtInUrl = normalizeApkBrowserAddress(expandApkBrowserTemplate(APK_BROWSER_DEFAULT_URL, appName, packageId, requestedVersion))
+            configuredStartupUrl = when (nextStartupPage) {
+                "LAST_VISITED" -> browserData.state.value.history.firstOrNull()?.url?.takeIf(::isHttpAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
+                "CUSTOM" -> preferences.browserCustomHomepage.get().takeIf(::isHttpAddress)?.let(::normalizeApkBrowserAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
+                else -> savedDefault ?: suppliedUrl ?: builtInUrl
+            }
             val nextToolbarPosition = preferences.browserToolbarPosition.get()
+            quickActions = preferences.browserQuickActions.get()
             val nextAutoHideToolbar = preferences.browserAutoHideToolbar.get()
             val nextPullToRefresh = preferences.browserPullToRefresh.get()
             val nextDefaultDesktopMode = preferences.browserDesktopModeDefault.get()
@@ -222,6 +251,7 @@ class InAppBrowserActivity : ComponentActivity() {
             if (toolbarPosition != nextToolbarPosition) applyToolbarPosition(nextToolbarPosition)
             if (!autoHideToolbar) {
                 toolbarView?.translationY = 0f
+                toolbarView?.alpha = 1f
                 progressBar?.alpha = 1f
             }
             if (userAgentChanged) {
@@ -249,7 +279,7 @@ class InAppBrowserActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        toolbar.addView(iconButton("×", getString(R.string.close), dp(44)) { requestClose() })
+        toolbar.addView(iconButton(MaterialSymbols.Rounded.Close, getString(R.string.close), dp(48)) { requestClose() })
         val addressBox = FrameLayout(this).apply {
             background = roundedBackground(DARK_PILL, dp(24))
             minimumHeight = dp(44)
@@ -262,32 +292,28 @@ class InAppBrowserActivity : ComponentActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             textSize = 14f
             setTextColor(Color.WHITE)
-            setPadding(dp(14), 0, dp(14), 0)
+            setPadding(dp(14), 0, dp(54), 0)
             text = cleanAddress(currentUrl)
             setOnClickListener { beginAddressEdit() }
         }
         addressLabel = addressText
         addressBox.addView(addressText, FrameLayout.LayoutParams(-1, -1))
+        addressBox.addView(refreshButton(dp(44)), FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL))
         addressContainer = addressBox
         toolbar.addView(addressBox, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
             setMargins(dp(4), 0, dp(4), 0)
         })
-        val reloadControl = iconButton("↻", getString(R.string.refresh), dp(38)) {
-            if (pageLoading) browserWebView?.stopLoading() else browserWebView?.reload()
-        }
-        reloadButton = reloadControl
-        toolbar.addView(reloadControl)
         toolbarDownloadStatus = TextView(this).apply {
-            textSize = 11f
+            textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setPadding(dp(7), 0, dp(7), 0)
-            background = roundedBackground(DARK_PILL, dp(16))
+            setPadding(dp(8), 0, dp(8), 0)
+            background = roundedBackground(DARK_PILL, dp(12))
             visibility = View.GONE
             contentDescription = getString(R.string.npmorphe_downloads_title)
             setOnClickListener { startActivity(DownloadedApksActivity.intent(this@InAppBrowserActivity)) }
         }
-        toolbar.addView(toolbarDownloadStatus, LinearLayout.LayoutParams(-2, dp(30)).apply {
+        toolbar.addView(toolbarDownloadStatus, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
         val tabButton = TextView(this).apply {
@@ -295,13 +321,13 @@ class InAppBrowserActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             textSize = 14f
             setTextColor(Color.WHITE)
-            background = roundedBackground(DARK_PILL, dp(8))
+            background = roundedBackground(DARK_PILL, dp(10))
             contentDescription = getString(R.string.npmorphe_browser_tabs)
             setOnClickListener(::showTabsMenu)
         }
         tabCounter = tabButton
-        toolbar.addView(tabButton, LinearLayout.LayoutParams(dp(38), dp(38)).apply { setMargins(dp(2), 0, dp(2), 0) })
-        toolbar.addView(iconButton("⋮", getString(R.string.npmorphe_browser_more_options), dp(44), ::showBrowserMenu))
+        toolbar.addView(tabButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(dp(2), 0, dp(2), 0) })
+        toolbar.addView(iconButton(MaterialSymbols.Rounded.More_vert, getString(R.string.npmorphe_browser_more_options), dp(48), ::showBrowserMenu))
         toolbarView = toolbar
 
         val progressView = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -336,10 +362,11 @@ class InAppBrowserActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (view === browserWebView) {
+                        clearAddressFocusAndHideIme()
                         if (currentUrl != url && isHttpAddress(currentUrl)) previousSafeUrl = currentUrl
-                        currentUrl = url
-                        addressLabel?.text = cleanAddress(url)
+                        syncAddress(url)
                         pageLoading = true
+                        refreshIndicator?.visibility = View.GONE
                         updateNavigationButtons()
                     }
                     browserData.scriptsFor(url, UserScriptRunAt.DOCUMENT_START).forEach { script ->
@@ -354,12 +381,17 @@ class InAppBrowserActivity : ComponentActivity() {
                         view.evaluateJavascript(script.source, null)
                     }
                     if (view === browserWebView) {
-                        currentUrl = url
-                        if (addressEditor == null) addressLabel?.text = cleanAddress(url)
+                        syncAddress(url)
                         pageLoading = false
                         progressBar?.visibility = View.GONE
+                        refreshIndicator?.visibility = View.GONE
                         updateNavigationButtons()
                     }
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (view === browserWebView && url != null) syncAddress(url)
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -453,18 +485,20 @@ class InAppBrowserActivity : ComponentActivity() {
             browserTabs.clear()
             browserTabs += webView
             host.addView(webView, FrameLayout.LayoutParams(-1, -1))
+            refreshIndicator = ProgressBar(this).apply {
+                isIndeterminate = true
+                visibility = View.GONE
+                elevation = dp(8).toFloat()
+                background = roundedBackground(DARK_TOOLBAR, dp(24))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+            host.addView(refreshIndicator, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
         }
         if (toolbarPosition != "BOTTOM") {
             root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(56)))
             root.addView(progressView, LinearLayout.LayoutParams(-1, dp(2)))
         }
         root.addView(browserTabHost, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        val card = createDownloadCard()
-        downloadCard = card
-        root.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(dp(12), dp(8), dp(12), dp(4))
-        })
 
         if (toolbarPosition == "BOTTOM") {
             root.addView(progressView, LinearLayout.LayoutParams(-1, dp(2)))
@@ -478,7 +512,10 @@ class InAppBrowserActivity : ComponentActivity() {
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             statusInset.layoutParams = statusInset.layoutParams.apply { height = bars.top }
-            navigationInset.layoutParams = navigationInset.layoutParams.apply { height = bars.bottom }
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            navigationInset.layoutParams = navigationInset.layoutParams.apply {
+                height = if (toolbarPosition == "BOTTOM" && ime > bars.bottom) 0 else bars.bottom
+            }
             insets
         }
         root.post { ViewCompat.requestApplyInsets(root) }
@@ -527,18 +564,33 @@ class InAppBrowserActivity : ComponentActivity() {
         return card
     }
 
-    private fun iconButton(glyph: String, description: String, width: Int, action: (View) -> Unit) =
-        TextView(this).apply {
-            text = glyph
-            contentDescription = description
-            textSize = 24f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { view -> action(view) }
-            layoutParams = LinearLayout.LayoutParams(width, dp(48))
+    private fun iconButton(icon: ImageVector, description: String, width: Int, action: (View) -> Unit): ComposeView {
+        val button = ComposeView(this)
+        button.contentDescription = description
+        button.setContent {
+            IconButton(onClick = { action(button) }, modifier = Modifier.size(48.dp)) {
+                Icon(icon, contentDescription = description, tint = androidx.compose.ui.graphics.Color.White)
+            }
         }
+        button.layoutParams = LinearLayout.LayoutParams(width.coerceAtLeast(dp(48)), dp(48))
+        return button
+    }
+
+    private fun refreshButton(width: Int): ComposeView {
+        val button = ComposeView(this)
+        button.contentDescription = getString(R.string.refresh)
+        button.setContent {
+            IconButton(onClick = { if (pageLoading) browserWebView?.stopLoading() else browserWebView?.reload() }, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (loadingUiState.value) MaterialSymbols.Rounded.Close else MaterialSymbols.Rounded.Refresh,
+                    contentDescription = if (loadingUiState.value) getString(R.string.npmorphe_browser_download_cancel) else getString(R.string.refresh),
+                    tint = androidx.compose.ui.graphics.Color.White
+                )
+            }
+        }
+        button.layoutParams = LinearLayout.LayoutParams(width.coerceAtLeast(dp(48)), dp(48))
+        return button
+    }
 
     private fun showBrowserMenu(anchor: View) {
         lateinit var popup: android.widget.PopupWindow
@@ -547,20 +599,13 @@ class InAppBrowserActivity : ComponentActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         val shortcuts = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        fun addShortcut(icon: String, label: String, action: () -> Unit) {
+        fun addShortcut(icon: ImageVector, label: String, action: () -> Unit) {
             shortcuts.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
                 contentDescription = label
                 setPadding(dp(3), dp(6), dp(3), dp(6))
-                addView(TextView(this@InAppBrowserActivity).apply {
-                    text = icon
-                    textSize = 21f
-                    gravity = Gravity.CENTER
-                    setTextColor(Color.WHITE)
-                }, LinearLayout.LayoutParams(-1, dp(26)))
+                addView(iconButton(icon, label, dp(44)) { popup.dismiss(); action() })
                 addView(TextView(this@InAppBrowserActivity).apply {
                     text = label
                     textSize = 9f
@@ -568,55 +613,64 @@ class InAppBrowserActivity : ComponentActivity() {
                     setTextColor(Color.LTGRAY)
                     maxLines = 1
                 }, LinearLayout.LayoutParams(-1, dp(16)))
-                setOnClickListener { popup.dismiss(); action() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val bookmarked = browserData.state.value.bookmarks.firstOrNull { it.url == currentUrl }
-        addShortcut("→", getString(R.string.npmorphe_apk_browser_forward)) {
-            if (browserWebView?.canGoForward() == true) browserWebView?.goForward()
+        val shortcutActions = listOf(
+            "FORWARD" to Triple(MaterialSymbols.Rounded.Arrow_forward, getString(R.string.npmorphe_apk_browser_forward)) {
+                if (browserWebView?.canGoForward() == true) browserWebView?.goForward()
+            },
+            "BOOKMARK" to Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.npmorphe_browser_bookmarks_title)) {
+                if (bookmarked == null) {
+                    browserData.addBookmark(browserWebView?.title.orEmpty(), currentUrl)
+                    Toast.makeText(this, R.string.npmorphe_browser_bookmark_added, Toast.LENGTH_SHORT).show()
+                } else {
+                    browserData.deleteBookmark(bookmarked.id)
+                    Toast.makeText(this, R.string.delete, Toast.LENGTH_SHORT).show()
+                }
+            },
+            "DOWNLOADS" to Triple(MaterialSymbols.Rounded.Download, getString(R.string.npmorphe_downloads_title)) {
+                startActivity(DownloadedApksActivity.intent(this))
+            },
+            "REFRESH" to Triple(MaterialSymbols.Rounded.Refresh, getString(R.string.refresh)) {
+                if (pageLoading) browserWebView?.stopLoading() else browserWebView?.reload()
+            },
+            "SHARE" to Triple(MaterialSymbols.Rounded.Share, getString(R.string.share)) { shareUrls(listOf(currentUrl)) }
+        )
+        shortcutActions.filter { it.first in quickActions }.forEach { (_, action) ->
+            addShortcut(action.first, action.second, action.third)
         }
-        addShortcut(if (bookmarked == null) "☆" else "★", getString(R.string.npmorphe_browser_bookmarks_title)) {
-            if (bookmarked == null) {
-                browserData.addBookmark(browserWebView?.title.orEmpty(), currentUrl)
-                Toast.makeText(this, R.string.npmorphe_browser_bookmark_added, Toast.LENGTH_SHORT).show()
-            } else {
-                browserData.deleteBookmark(bookmarked.id)
-                Toast.makeText(this, R.string.delete, Toast.LENGTH_SHORT).show()
-            }
-        }
-        addShortcut("↓", getString(R.string.npmorphe_downloads_title)) {
-            startActivity(DownloadedApksActivity.intent(this))
-        }
-        addShortcut("↻", getString(R.string.refresh)) {
-            if (pageLoading) browserWebView?.stopLoading() else browserWebView?.reload()
-        }
-        addShortcut("↗", getString(R.string.share)) { shareUrls(listOf(currentUrl)) }
         content.addView(shortcuts)
         content.addView(View(this).apply { setBackgroundColor(Color.DKGRAY) }, LinearLayout.LayoutParams(-1, dp(1)))
-        val items: List<Pair<String, () -> Unit>> = listOf(
-            getString(R.string.back) to { if (browserWebView?.canGoBack() == true) browserWebView?.goBack() },
-            getString(R.string.npmorphe_browser_new_tab) to { openNewTab(configuredStartupUrl) },
-            getString(R.string.npmorphe_browser_bookmarks_title) to { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_BOOKMARKS)) },
-            getString(R.string.npmorphe_browser_history_title) to { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_HISTORY)) },
-            getString(R.string.npmorphe_browser_userscripts_title) to { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_USERSCRIPTS)) },
-            (if (desktopMode) "✓  " else "○  ") + getString(R.string.npmorphe_browser_desktop_site) to { setDesktopMode(!desktopMode) },
-            getString(R.string.npmorphe_browser_settings_title) to { startActivity(BrowserSettingsActivity.intent(this, currentUrl)) },
-            getString(R.string.npmorphe_browser_open_external) to { openExternalBrowser() },
-            getString(R.string.home_apk_browser_set_default) to { saveCurrentAsDefault() },
-            getString(R.string.npmorphe_browser_copy_link) to { copyCurrentLink() }
+        val items: List<Triple<ImageVector, String, () -> Unit>> = listOf(
+            Triple(MaterialSymbols.Rounded.Add, getString(R.string.npmorphe_browser_new_tab)) { openNewTab(configuredStartupUrl) },
+            Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.npmorphe_browser_bookmarks_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_BOOKMARKS)) },
+            Triple(MaterialSymbols.Rounded.History, getString(R.string.npmorphe_browser_history_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_HISTORY)) },
+            Triple(MaterialSymbols.Rounded.Download, getString(R.string.npmorphe_downloads_title)) { startActivity(DownloadedApksActivity.intent(this)) },
+            Triple(MaterialSymbols.Rounded.Code, getString(R.string.npmorphe_browser_userscripts_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_USERSCRIPTS)) },
+            Triple(MaterialSymbols.Rounded.Language, getString(R.string.npmorphe_browser_desktop_site)) { setDesktopMode(!desktopMode) },
+            Triple(MaterialSymbols.Rounded.Content_copy, getString(R.string.npmorphe_browser_copy_link)) { copyCurrentLink() },
+            Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.home_apk_browser_set_default)) { saveCurrentAsDefault() },
+            Triple(MaterialSymbols.Rounded.Open_in_new, getString(R.string.npmorphe_browser_open_external)) { openExternalBrowser() },
+            Triple(MaterialSymbols.Rounded.Tune, getString(R.string.npmorphe_browser_settings_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl)) }
         )
         val menuItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        items.forEach { (label, action) ->
-            menuItems.addView(TextView(this).apply {
-                text = label
-                textSize = 14f
-                setTextColor(Color.WHITE)
+        items.forEachIndexed { index, (icon, label, action) ->
+            if (index == 1 || index == 4 || index == 6) menuItems.addView(View(this).apply { setBackgroundColor(Color.DKGRAY) }, LinearLayout.LayoutParams(-1, dp(1)))
+            val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                isClickable = true
-                isFocusable = true
+                minimumHeight = dp(48)
                 setOnClickListener { popup.dismiss(); action() }
-            }, LinearLayout.LayoutParams(-1, -2))
+                addView(iconButton(icon, label, dp(44)) { popup.dismiss(); action() })
+                addView(TextView(this@InAppBrowserActivity).apply {
+                    text = label
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), 0, dp(12), 0)
+                }, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+            menuItems.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
         }
         content.addView(android.widget.ScrollView(this).apply { addView(menuItems) }, LinearLayout.LayoutParams(-1, dp(360)))
         popup = android.widget.PopupWindow(content, dp(304), -2, true).apply {
@@ -628,69 +682,109 @@ class InAppBrowserActivity : ComponentActivity() {
     }
 
     private fun showTabsMenu(anchor: View) {
-        val selectedUrls = linkedSetOf<String>()
+        val selectedIndexes = linkedSetOf<Int>()
         var multiSelect = false
         lateinit var dialog: android.app.AlertDialog
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(4))
         }
-        val actions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        actions.addView(TextView(this).apply {
-            text = getString(R.string.npmorphe_browser_new_tab)
-            setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(12), dp(8), dp(12))
-            setOnClickListener { dialog.dismiss(); openNewTab(configuredStartupUrl) }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(TextView(this).apply {
-            text = getString(R.string.npmorphe_browser_tab_close_all)
-            setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(12), dp(8), dp(12))
-            setOnClickListener { dialog.dismiss(); closeAllTabs() }
-        })
-        content.addView(actions)
-        val multiSelectToggle = android.widget.CheckBox(this).apply {
-            text = getString(R.string.npmorphe_browser_tab_share)
-            setTextColor(Color.WHITE)
-            setOnCheckedChangeListener { _, checked -> multiSelect = checked }
-        }
-        content.addView(multiSelectToggle)
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        browserTabs.toList().forEachIndexed { index, tab ->
-            val url = tab.url.orEmpty()
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            val check = android.widget.CheckBox(this).apply {
-                visibility = View.GONE
-                setOnCheckedChangeListener { _, checked -> if (checked) selectedUrls += url else selectedUrls -= url }
-            }
-            row.addView(check)
-            row.addView(TextView(this).apply {
-                val title = tab.title?.takeIf(String::isNotBlank) ?: cleanAddress(url)
-                text = "$title\n${cleanAddress(url)}"
+        val topActions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        fun actionChip(icon: ImageVector, label: String, action: () -> Unit): View = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            background = roundedBackground(DARK_PILL, dp(14))
+            setPadding(dp(4), 0, dp(12), 0)
+            addView(iconButton(icon, label, dp(44)) { action() })
+            addView(TextView(this@InAppBrowserActivity).apply {
+                text = label
                 setTextColor(Color.WHITE)
-                textSize = 14f
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setOnClickListener { dialog.dismiss(); switchToTab(index) }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(TextView(this).apply {
-                text = "×"
-                textSize = 22f
-                setTextColor(Color.WHITE)
-                setPadding(dp(12), dp(8), dp(8), dp(8))
-                contentDescription = getString(R.string.close)
-                setOnClickListener { dialog.dismiss(); closeTab(index) }
+                textSize = 13f
             })
-            rows.addView(row)
-            multiSelectToggle.setOnCheckedChangeListener { _, checked ->
-                multiSelect = checked
-                for (childIndex in 0 until rows.childCount) {
-                    (rows.getChildAt(childIndex) as? LinearLayout)?.getChildAt(0)?.visibility = if (checked) View.VISIBLE else View.GONE
+            setOnClickListener { action() }
+        }
+        topActions.addView(actionChip(MaterialSymbols.Rounded.Add, getString(R.string.npmorphe_browser_new_tab)) {
+            dialog.dismiss(); openNewTab(configuredStartupUrl)
+        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, 0, dp(6), 0) })
+        topActions.addView(actionChip(MaterialSymbols.Rounded.Close, getString(R.string.npmorphe_browser_tab_close_all)) {
+            dialog.dismiss(); closeAllTabs()
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        content.addView(topActions)
+        val selectionActions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
+        content.addView(selectionActions)
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun renderTabs() {
+            rows.removeAllViews()
+            selectionActions.removeAllViews()
+            selectionActions.visibility = if (multiSelect) View.VISIBLE else View.GONE
+            if (multiSelect) {
+                selectionActions.addView(actionChip(MaterialSymbols.Rounded.Share, getString(R.string.npmorphe_browser_tab_share_selected)) {
+                    val urls = selectedIndexes.mapNotNull { browserTabs.getOrNull(it)?.url }.distinct()
+                    dialog.dismiss()
+                    shareUrls(urls)
+                }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), dp(6), dp(6) })
+                selectionActions.addView(actionChip(MaterialSymbols.Rounded.Close, getString(R.string.npmorphe_browser_tab_close_selected)) {
+                    val closing = selectedIndexes.sortedDescending()
+                    dialog.dismiss()
+                    closing.forEach(::closeTab)
+                }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), 0, dp(6) })
+            }
+            browserTabs.toList().forEachIndexed { index, tab ->
+                val url = tab.url.orEmpty()
+                val selected = index in selectedIndexes
+                val row = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBackground(
+                        if (index == browserTabs.indexOf(browserWebView)) Color.rgb(54, 66, 82) else DARK_TOOLBAR,
+                        dp(16)
+                    )
+                    setPadding(dp(6), dp(2), dp(4), dp(2))
+                    isClickable = true
+                    isFocusable = true
                 }
-                if (!checked) selectedUrls.clear()
+                if (multiSelect) row.addView(iconButton(
+                    if (selected) MaterialSymbols.Rounded.Check_circle else MaterialSymbols.Rounded.Radio_button_unchecked,
+                    getString(R.string.npmorphe_browser_tab_selected), dp(44)
+                ) { selectedIndexes.remove(index).also { if (!it) selectedIndexes.add(index) }; renderTabs() })
+                else row.addView(iconButton(MaterialSymbols.Rounded.Language, getString(R.string.npmorphe_browser_tabs), dp(44)) { switchToTab(index); dialog.dismiss() })
+                row.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(this@InAppBrowserActivity).apply {
+                        text = tab.title?.takeIf(String::isNotBlank) ?: cleanAddress(url)
+                        setTextColor(Color.WHITE)
+                        textSize = 14f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    addView(TextView(this@InAppBrowserActivity).apply {
+                        text = cleanAddress(url)
+                        setTextColor(Color.LTGRAY)
+                        textSize = 11f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                }, LinearLayout.LayoutParams(0, dp(58), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+                row.addView(iconButton(MaterialSymbols.Rounded.Close, getString(R.string.close), dp(44)) { dialog.dismiss(); closeTab(index) })
+                row.setOnClickListener {
+                    if (multiSelect) {
+                        if (!selectedIndexes.add(index)) selectedIndexes.remove(index)
+                        renderTabs()
+                    } else {
+                        dialog.dismiss()
+                        switchToTab(index)
+                    }
+                }
+                row.setOnLongClickListener {
+                    multiSelect = true
+                    selectedIndexes += index
+                    renderTabs()
+                    true
+                }
+                rows.addView(row, LinearLayout.LayoutParams(-1, dp(66)).apply { setMargins(0, dp(4), 0, dp(4)) })
             }
         }
+        renderTabs()
         content.addView(android.widget.ScrollView(this).apply {
             addView(rows)
             layoutParams = LinearLayout.LayoutParams(-1, dp(360))
@@ -698,8 +792,6 @@ class InAppBrowserActivity : ComponentActivity() {
         dialog = android.app.AlertDialog.Builder(this)
             .setTitle(getString(R.string.npmorphe_browser_tabs))
             .setView(content)
-            .setPositiveButton(getString(R.string.share)) { _, _ -> shareUrls(selectedUrls.ifEmpty { setOf(currentUrl) }.toList()) }
-            .setNegativeButton(getString(R.string.close), null)
             .create()
         dialog.show()
     }
@@ -796,22 +888,43 @@ class InAppBrowserActivity : ComponentActivity() {
         var downY = 0f
         var startedAtTop = false
         view.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && addressEditor != null) {
+                clearAddressFocusAndHideIme()
+            }
             if (pullToRefreshEnabled) {
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downY = event.y
                         startedAtTop = view.scrollY == 0
+                        if (view === browserWebView) refreshIndicator?.visibility = View.GONE
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val drag = event.y - downY
+                        if (view === browserWebView && startedAtTop && view.scrollY == 0 && drag > dp(40) && !pageLoading) {
+                            refreshIndicator?.apply {
+                                visibility = View.VISIBLE
+                                translationY = (drag - dp(44)).coerceAtMost(dp(48).toFloat())
+                            }
+                        }
                     }
                     android.view.MotionEvent.ACTION_UP -> {
-                        if (startedAtTop && view.scrollY == 0 && view === browserWebView &&
-                            event.y - downY > dp(72) && !pageLoading
-                        ) {
+                        val shouldRefresh = startedAtTop && view.scrollY == 0 && view === browserWebView &&
+                            event.y - downY >= dp(88) && !pageLoading
+                        if (shouldRefresh) {
+                            refreshIndicator?.apply { visibility = View.VISIBLE; translationY = 0f }
                             view.reload()
+                        } else if (view === browserWebView) {
+                            refreshIndicator?.visibility = View.GONE
                         }
                         startedAtTop = false
                     }
-                    android.view.MotionEvent.ACTION_CANCEL -> startedAtTop = false
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        startedAtTop = false
+                        if (view === browserWebView) refreshIndicator?.visibility = View.GONE
+                    }
                 }
+            } else if (view === browserWebView) {
+                refreshIndicator?.visibility = View.GONE
             }
             false
         }
@@ -828,7 +941,7 @@ class InAppBrowserActivity : ComponentActivity() {
         if (kotlin.math.abs(scrollY - lastWebScrollY) > dp(8)) {
             val hiding = scrollY > lastWebScrollY && scrollY > dp(32)
             val offset = if (toolbarPosition == "BOTTOM") dp(56).toFloat() else -dp(56).toFloat()
-            toolbarView?.animate()?.translationY(if (hiding) offset else 0f)?.setDuration(160L)?.start()
+            toolbarView?.animate()?.translationY(if (hiding) offset else 0f)?.alpha(if (hiding) 0f else 1f)?.setDuration(160L)?.start()
             progressBar?.animate()?.alpha(if (hiding) 0f else 1f)?.setDuration(160L)?.start()
             if (hiding) progressBar?.visibility = View.GONE else if (pageLoading) progressBar?.visibility = View.VISIBLE
         }
@@ -840,29 +953,26 @@ class InAppBrowserActivity : ComponentActivity() {
         val toolbar = toolbarView ?: return
         val progress = progressBar ?: return
         val host = browserTabHost ?: return
-        val card = downloadCard ?: return
         val normalizedPosition = if (position == "BOTTOM") "BOTTOM" else "TOP"
         if (normalizedPosition == toolbarPosition) return
 
         toolbarPosition = normalizedPosition
         toolbar.animate().cancel()
         toolbar.translationY = 0f
+        toolbar.alpha = 1f
         progress.animate().cancel()
         progress.alpha = 1f
         root.removeView(toolbar)
         root.removeView(progress)
         root.removeView(host)
-        root.removeView(card)
         if (normalizedPosition == "BOTTOM") {
             root.addView(host, 1, LinearLayout.LayoutParams(-1, 0, 1f))
-            root.addView(card, 2, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), dp(4)) })
-            root.addView(progress, 3, LinearLayout.LayoutParams(-1, dp(2)))
-            root.addView(toolbar, 4, LinearLayout.LayoutParams(-1, dp(56)))
+            root.addView(progress, 2, LinearLayout.LayoutParams(-1, dp(2)))
+            root.addView(toolbar, 3, LinearLayout.LayoutParams(-1, dp(56)))
         } else {
             root.addView(toolbar, 1, LinearLayout.LayoutParams(-1, dp(56)))
             root.addView(progress, 2, LinearLayout.LayoutParams(-1, dp(2)))
             root.addView(host, 3, LinearLayout.LayoutParams(-1, 0, 1f))
-            root.addView(card, 4, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), dp(4)) })
         }
         updateNavigationButtons()
     }
@@ -891,14 +1001,10 @@ class InAppBrowserActivity : ComponentActivity() {
         }
         addressEditor = editor
         container.addView(editor, FrameLayout.LayoutParams(-1, -1))
-        container.addView(TextView(this).apply {
-            text = "×"
-            textSize = 19f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            contentDescription = getString(R.string.clear)
-            setOnClickListener { editor.text.clear(); editor.requestFocus() }
-        }, FrameLayout.LayoutParams(dp(42), -1, Gravity.END))
+        container.addView(iconButton(MaterialSymbols.Rounded.Close, getString(R.string.clear), dp(48)) {
+            editor.text.clear()
+            editor.requestFocus()
+        }, FrameLayout.LayoutParams(dp(48), -1, Gravity.END))
         editor.requestFocus()
         editor.post {
             editor.selectAll()
@@ -921,10 +1027,29 @@ class InAppBrowserActivity : ComponentActivity() {
         val destination = if (isHttpAddress(address)) address else browserData.state.value.searchUrl(address)
         currentUrl = destination
         val editor = addressEditor
+        editor?.clearFocus()
+        editor?.windowToken?.let { token ->
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(token, 0)
+        }
         showAddressLabel()
         browserWebView?.loadUrl(destination)
-        val inputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-        editor?.windowToken?.let { inputMethodManager?.hideSoftInputFromWindow(it, 0) }
+    }
+
+    private fun clearAddressFocusAndHideIme() {
+        val editor = addressEditor ?: return
+        editor.clearFocus()
+        editor.windowToken?.let { token ->
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(token, 0)
+        }
+        showAddressLabel()
+    }
+
+    private fun syncAddress(url: String) {
+        if (!isDisplayableAddress(url)) return
+        currentUrl = url
+        if (addressEditor == null) addressLabel?.text = cleanAddress(url)
     }
 
     private fun handleUrlScheme(uri: Uri): Boolean {
@@ -939,15 +1064,14 @@ class InAppBrowserActivity : ComponentActivity() {
     }
 
     private fun updateNavigationButtons() {
-        reloadButton?.text = if (pageLoading) "×" else "↻"
         tabCounter?.text = browserTabs.size.coerceAtLeast(1).toString()
+        loadingUiState.value = pageLoading
         toolbarDownloadStatus?.apply {
-            text = "↓${activeDownloadIds.size}"
+            text = activeDownloadIds.size.toString()
+            contentDescription = if (activeDownloadIds.isEmpty()) getString(R.string.npmorphe_downloads_title)
+                else getString(R.string.npmorphe_browser_downloads_active, activeDownloadIds.size)
             visibility = if (activeDownloadIds.isNotEmpty()) View.VISIBLE else View.GONE
         }
-        bottomDownloadStatus?.text = if (activeDownloadId != null) {
-            getString(R.string.npmorphe_browser_downloading)
-        } else ""
     }
 
     private fun beginDirectDownload(
@@ -970,7 +1094,7 @@ class InAppBrowserActivity : ComponentActivity() {
             referer = referer
         )
         activeDownloadIds += activeDownloadId!!
-        showDownloadCard(fileName, 0L, -1L, 0.0)
+        Toast.makeText(this, R.string.npmorphe_browser_download_preparing, Toast.LENGTH_SHORT).show()
         updateNavigationButtons()
     }
 
@@ -1016,7 +1140,6 @@ class InAppBrowserActivity : ComponentActivity() {
             activeDownloadIds.remove(it)
         }
         activeDownloadId = activeDownloadIds.lastOrNull()
-        downloadCard?.visibility = if (activeDownloadId == null) View.GONE else View.VISIBLE
         updateNavigationButtons()
     }
 
@@ -1055,6 +1178,12 @@ class InAppBrowserActivity : ComponentActivity() {
     private fun cleanAddress(url: String, title: String? = null): String {
         val host = runCatching { Uri.parse(url).host?.removePrefix("www.") }.getOrNull()
         return title?.takeIf(String::isNotBlank) ?: host ?: url
+    }
+
+    private fun isDisplayableAddress(url: String): Boolean {
+        if (!isHttpAddress(url)) return false
+        val fragment = runCatching { Uri.parse(url).fragment.orEmpty() }.getOrDefault("")
+        return !fragment.matches(Regex("[A-Fa-f0-9]{20,}"))
     }
 
     private fun roundedBackground(color: Int, radius: Int) = GradientDrawable().apply {

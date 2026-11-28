@@ -171,6 +171,13 @@ data class SourceArchiveFile(
     val version: Int = 1,
     val sources: List<BundleSnapshot>,
     val artifacts: List<SourceArchiveArtifact> = emptyList(),
+    val sourceGroup: SourceGroupSnapshot? = null,
+)
+
+@Serializable
+data class SourceGroupSnapshot(
+    val name: String,
+    val sources: List<String>,
 )
 
 @Serializable
@@ -437,17 +444,39 @@ class ImportExportViewModel(
         }
     }
 
+    /** Creates a compact .nps JSON file carrying the selected source group and its sources. */
+    suspend fun createSourceGroupFile(name: String, uids: Set<Int>): File = withContext(Dispatchers.IO) {
+        val sources = patchBundleRepository.exportCustomBundles(uids)
+        require(sources.isNotEmpty()) { "This group has no exportable remote sources" }
+        val archive = SourceArchiveFile(
+            sources = sources,
+            sourceGroup = SourceGroupSnapshot(name = name, sources = sources.map { normalizeSourceKey(it.source) })
+        )
+        File.createTempFile("npmorphe-source-group-", ".nps", app.cacheDir).apply {
+            writeText(json.encodeToString(archive))
+        }
+    }
+
     /** Reads a Morphe source archive directly, without asking the user to extract it first. */
     fun importSourcesArchive(source: Uri) = viewModelScope.launch {
         var temporaryArtifacts: List<File> = emptyList()
         var archiveSources: List<BundleSnapshot> = emptyList()
         val displayName = source.displayName(contentResolver).orEmpty().lowercase(Locale.US)
-        if (displayName.endsWith(".txt") || displayName.endsWith(".json") ||
+        val jsonSourceFile = displayName.endsWith(".json") ||
+            (displayName.substringAfterLast('.', "") in setOf("nps", "np", "dnp", "morphe") &&
+                runCatching {
+                    contentResolver.openInputStream(source)?.use { input ->
+                        var first = input.read()
+                        while (first in listOf(9, 10, 13, 32)) first = input.read()
+                        first == '{'.code
+                    } == true
+                }.getOrDefault(false))
+        if (displayName.endsWith(".txt") || jsonSourceFile ||
             (displayName.endsWith(".gz") && !displayName.endsWith(".tar.gz"))
         ) {
             messages.reportingFailure(R.string.sources_archive_import_failed, "Failed to import sources") {
                 try {
-                val imported = withContext(Dispatchers.IO) {
+                val importedArchive = withContext(Dispatchers.IO) {
                     val bytes = contentResolver.openInputStream(source)?.use { input ->
                         val output = ByteArrayOutputStream()
                         val buffer = ByteArray(8192)
@@ -463,27 +492,29 @@ class ImportExportViewModel(
                     } ?: error("Unable to read import file")
                     val contents = if (displayName.endsWith(".gz")) GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() } else bytes
                     val text = contents.toString(Charsets.UTF_8)
-                    val snapshots = if (displayName.endsWith(".json") || text.trimStart().startsWith("{")) {
-                        json.decodeFromString<SourceArchiveFile>(text).sources
+                    val archive = if (displayName.endsWith(".json") || text.trimStart().startsWith("{")) {
+                        json.decodeFromString<SourceArchiveFile>(text)
                     } else {
-                        text.lineSequence().map(String::trim).filter { it.startsWith("https://") || it.startsWith("http://") }
+                        val snapshots = text.lineSequence().map(String::trim).filter { it.startsWith("https://") || it.startsWith("http://") }
                             .distinct().mapIndexed { index, url ->
                                 val parsed = Uri.parse(url)
                                 val name = parsed.pathSegments.lastOrNull()?.removeSuffix(".git")?.ifBlank { null }
                                     ?: parsed.host.orEmpty()
                                 BundleSnapshot(name = name, displayName = name, source = url, sortOrder = index)
                             }.toList()
+                        SourceArchiveFile(sources = snapshots)
                     }
-                    require(snapshots.isNotEmpty()) { "No source URLs were found in the file" }
-                    require(snapshots.size <= MAX_SOURCE_ARCHIVE_SOURCES) { "Too many sources in import file" }
-                    snapshots
+                    require(archive.sources.isNotEmpty()) { "No source URLs were found in the file" }
+                    require(archive.sources.size <= MAX_SOURCE_ARCHIVE_SOURCES) { "Too many sources in import file" }
+                    archive
                 }
                 val existing = patchBundleRepository.sources.value.filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
                     .map { normalizeSourceKey(it.endpoint) }.toSet()
-                patchBundleRepository.importCustomBundles(imported, PatchBundleRepository.ImportMode.Merge)
+                patchBundleRepository.importCustomBundles(importedArchive.sources, PatchBundleRepository.ImportMode.Merge)
+                importedArchive.sourceGroup?.let(::applyImportedSourceGroup)
                 val after = patchBundleRepository.sources.value.filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
                     .map { normalizeSourceKey(it.endpoint) }.toSet()
-                publishSourceImportReport(imported.map { snapshot ->
+                publishSourceImportReport(importedArchive.sources.map { snapshot ->
                     val normalized = normalizeSourceKey(snapshot.source)
                     SourceImportReportItem(
                         name = snapshot.displayName ?: snapshot.name,
@@ -634,6 +665,7 @@ class ImportExportViewModel(
                     PatchBundleRepository.ImportMode.Merge,
                     embeddedArtifacts = parsed.second,
                 )
+                parsed.first.sourceGroup?.let(::applyImportedSourceGroup)
                 val after = patchBundleRepository.sources.value.filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
                     .map { normalizeSourceKey(it.endpoint) }.toSet()
                 publishSourceImportReport(archiveSources.map { snapshot ->
@@ -718,6 +750,32 @@ class ImportExportViewModel(
     private fun normalizeSourceKey(url: String): String = runCatching {
         SourceUrl.normalizeBundleUrl(url)
     }.getOrDefault(url).trim().trimEnd('/').lowercase(Locale.US)
+
+    private suspend fun applyImportedSourceGroup(group: SourceGroupSnapshot) {
+        val sourceKeys = group.sources.mapTo(mutableSetOf(), ::normalizeSourceKey)
+        val sourceUids = patchBundleRepository.sources.value
+            .filterIsInstance<app.morphe.manager.domain.bundles.RemotePatchBundle>()
+            .filter { normalizeSourceKey(it.endpoint) in sourceKeys }
+            .mapTo(mutableSetOf()) { it.uid }
+        require(sourceUids.isNotEmpty()) { "The group has no sources available after import" }
+
+        val groups = org.json.JSONArray(preferencesManager.customSourceGroups.get())
+        val matchingIndex = (0 until groups.length()).firstOrNull { index ->
+            groups.optJSONObject(index)?.optString("name")?.equals(group.name, ignoreCase = true) == true
+        }
+        val id = matchingIndex?.let { groups.optJSONObject(it)?.optString("id") }
+            ?.takeIf(String::isNotBlank) ?: java.util.UUID.randomUUID().toString()
+        val updated = org.json.JSONArray()
+        for (index in 0 until groups.length()) {
+            val existing = groups.optJSONObject(index) ?: continue
+            if (index != matchingIndex) updated.put(existing)
+        }
+        updated.put(org.json.JSONObject()
+            .put("id", id)
+            .put("name", group.name.trim().ifBlank { "Imported group" })
+            .put("sourceUids", org.json.JSONArray(sourceUids)))
+        preferencesManager.customSourceGroups.update(updated.toString())
+    }
 
     /** Converts a plain TAR or gzip-compressed TAR into a bounded ZIP stream for the normal parser. */
     private fun convertTarToZip(source: Uri, sourceName: String, outputFile: File) {

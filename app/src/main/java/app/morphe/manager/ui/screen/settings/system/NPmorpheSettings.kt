@@ -122,8 +122,14 @@ fun NPmorpheSettings(
     var confirmClearHistory by remember { mutableStateOf(false) }
     var showAppDefaultsReset by rememberSaveable { mutableStateOf(false) }
     var showCrashLogs by rememberSaveable { mutableStateOf(false) }
+    var showDownloadCleanup by rememberSaveable { mutableStateOf(false) }
     var crashLogs by remember { mutableStateOf("") }
     val crashEntries = remember(crashLogs) { parseCrashLogEntries(crashLogs) }
+    val autoDeleteLabel = when (autoDeleteMode) {
+        DownloadAutoDeleteMode.AFTER_INSTALL -> stringResource(R.string.npmorphe_download_delete_after_install)
+        DownloadAutoDeleteMode.AFTER_PATCH -> stringResource(R.string.npmorphe_download_delete_after_patch)
+        DownloadAutoDeleteMode.KEEP_MANUALLY -> stringResource(R.string.npmorphe_download_keep_manual)
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch {
@@ -243,6 +249,36 @@ fun NPmorpheSettings(
             },
             onDismiss = { confirmClearHistory = false }
         )
+    }
+
+    DialogHost(visible = showDownloadCleanup) {
+        AppDialog(
+            onDismissRequest = { showDownloadCleanup = false },
+            title = stringResource(R.string.npmorphe_download_auto_delete_mode),
+            footer = {
+                AppDialogButtonRow(primaryText = stringResource(R.string.close), onPrimaryClick = { showDownloadCleanup = false })
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)) {
+                DownloadAutoDeleteMode.entries.forEach { mode ->
+                    val label = when (mode) {
+                        DownloadAutoDeleteMode.AFTER_INSTALL -> stringResource(R.string.npmorphe_download_delete_after_install)
+                        DownloadAutoDeleteMode.AFTER_PATCH -> stringResource(R.string.npmorphe_download_delete_after_patch)
+                        DownloadAutoDeleteMode.KEEP_MANUALLY -> stringResource(R.string.npmorphe_download_keep_manual)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            scope.launch { prefs.downloadAutoDeleteMode.update(mode) }
+                            showDownloadCleanup = false
+                        }.padding(vertical = Defaults.SpaceSmall),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = autoDeleteMode == mode, onClick = null)
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
     }
 
     DialogHost(visible = showAppDefaultsReset) {
@@ -469,6 +505,12 @@ fun NPmorpheSettings(
                     icon = MaterialSymbols.Rounded.Download,
                     title = stringResource(R.string.npmorphe_downloaded_apks),
                     subtitle = stringResource(R.string.npmorphe_downloads_title)
+                )
+                SettingsItem(
+                    onClick = { showDownloadCleanup = true },
+                    icon = MaterialSymbols.Rounded.Delete,
+                    title = stringResource(R.string.npmorphe_download_auto_delete_mode),
+                    subtitle = autoDeleteLabel
                 )
             }
         }

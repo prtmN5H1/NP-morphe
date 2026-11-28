@@ -6,6 +6,7 @@ import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import app.morphe.manager.domain.installer.InstallerFileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,7 @@ class ApkDownloadManager(
 
     init {
         publish(_downloads.value)
+        cleanStaleInstallerCache()
     }
 
     fun enqueue(
@@ -131,7 +133,11 @@ class ApkDownloadManager(
         synchronized(gate) { publish(_downloads.value.filterNot { it.id == id }) }
     }
 
-    fun delete(id: String) = cancel(id, deleteFile = true)
+    fun delete(id: String) {
+        val fileName = _downloads.value.firstOrNull { it.id == id }?.fileName
+        cancel(id, deleteFile = true)
+        fileName?.let { removeInstallerCopies(setOf(it)) }
+    }
 
     fun deleteByPath(path: String) {
         val target = runCatching { File(path).canonicalPath }.getOrNull() ?: return
@@ -143,12 +149,17 @@ class ApkDownloadManager(
     }
 
     fun clearCompleted() {
-        _downloads.value.filter { it.status == ApkDownloadStatus.COMPLETED }.forEach { delete(it.id) }
+        val completed = _downloads.value.filter { it.status == ApkDownloadStatus.COMPLETED }
+        completed.forEach { delete(it.id) }
+        removeOrphanedPartFiles()
     }
 
     fun clearAll() {
+        val fileNames = _downloads.value.map { it.fileName }.toSet()
         _downloads.value.toList().forEach { cancel(it.id, deleteFile = true) }
         root.listFiles().orEmpty().filterNot { it == metadataFile }.forEach { it.deleteRecursively() }
+        removeInstallerCopies(fileNames)
+        removeOrphanedPartFiles()
         synchronized(gate) { publish(emptyList()) }
     }
 
@@ -159,9 +170,30 @@ class ApkDownloadManager(
         completedForPackage(packageName).forEach { delete(it.id) }
     }
 
-    fun completedBytes(): Long = _downloads.value
-        .filter { it.status == ApkDownloadStatus.COMPLETED }
-        .sumOf { File(it.filePath).takeIf(File::isFile)?.length() ?: 0L }
+    fun completedBytes(): Long {
+        removeOrphanedPartFiles()
+        return _downloads.value
+            .filter { it.status == ApkDownloadStatus.COMPLETED }
+            .sumOf { File(it.filePath).takeIf(File::isFile)?.length() ?: 0L }
+    }
+
+    private fun removeOrphanedPartFiles() {
+        val retained = _downloads.value.filter { it.status != ApkDownloadStatus.COMPLETED }.mapTo(mutableSetOf()) { "${it.id}.part" }
+        root.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".part") && it.name !in retained }.forEach { it.delete() }
+    }
+
+    private fun removeInstallerCopies(fileNames: Set<String>) {
+        if (fileNames.isEmpty()) return
+        val shareDirectory = File(app.cacheDir, InstallerFileProvider.SHARE_DIR)
+        shareDirectory.listFiles().orEmpty().filter { it.name in fileNames }.forEach { it.delete() }
+    }
+
+    private fun cleanStaleInstallerCache() {
+        val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        File(app.cacheDir, InstallerFileProvider.SHARE_DIR).listFiles().orEmpty()
+            .filter { it.isFile && it.lastModified() < cutoff }
+            .forEach { it.delete() }
+    }
 
     fun activeCount(): Int = _downloads.value.count {
         it.status == ApkDownloadStatus.QUEUED || it.status == ApkDownloadStatus.DOWNLOADING

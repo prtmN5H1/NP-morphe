@@ -17,12 +17,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -132,9 +131,7 @@ private fun BrowserSettingsScreen(
     val snapshot by repository.state.collectAsStateWithLifecycle()
     val autoDeleteMode by preferences.downloadAutoDeleteMode.getAsState()
     var showAutoDeleteOptions by remember { mutableStateOf(false) }
-    var expandedEngine by remember { mutableStateOf(false) }
-    var expandedUserAgent by remember { mutableStateOf(false) }
-    var expandedStartupPage by remember { mutableStateOf(false) }
+    var selectionDialog by remember { mutableStateOf<String?>(null) }
     val toolbarPosition by preferences.browserToolbarPosition.getAsState()
     val autoHideToolbar by preferences.browserAutoHideToolbar.getAsState()
     val pullToRefresh by preferences.browserPullToRefresh.getAsState()
@@ -143,6 +140,7 @@ private fun BrowserSettingsScreen(
     val customUserAgent by preferences.browserCustomUserAgent.getAsState()
     val startupPage by preferences.browserStartupPage.getAsState()
     val customHomepage by preferences.browserCustomHomepage.getAsState()
+    val quickActions by preferences.browserQuickActions.getAsState()
     var homepageDraft by remember(customHomepage) { mutableStateOf(customHomepage) }
     var userAgentDraft by remember(customUserAgent) { mutableStateOf(customUserAgent) }
     var editingSearch by remember { mutableStateOf(false) }
@@ -152,6 +150,7 @@ private fun BrowserSettingsScreen(
     var bookmarkUrl by remember { mutableStateOf("") }
     var bookmarkPinned by remember { mutableStateOf(false) }
     var scriptText by remember { mutableStateOf<String?>(null) }
+    var editingScriptId by remember { mutableStateOf<String?>(null) }
     var scriptUrl by remember { mutableStateOf<String?>(null) }
     var historyQuery by remember { mutableStateOf("") }
     val scriptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -184,105 +183,102 @@ private fun BrowserSettingsScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (page == BrowserSettingsActivity.PAGE_SETTINGS) item {
-                SettingsCard {
-                    Text(stringResource(R.string.npmorphe_browser_search_engine), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { expandedEngine = true }) {
-                        Text(snapshot.searchEngine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase))
-                    }
-                    DropdownMenu(expanded = expandedEngine, onDismissRequest = { expandedEngine = false }) {
-                        BrowserSearchEngine.entries.forEach { engine ->
-                            DropdownMenuItem(
-                                text = { Text(engine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)) },
-                                onClick = {
-                                    repository.setSearchEngine(engine)
-                                    expandedEngine = false
-                                    if (engine == BrowserSearchEngine.CUSTOM) editingSearch = true
-                                }
-                            )
+            if (page == BrowserSettingsActivity.PAGE_SETTINGS) {
+                item {
+                    SettingsCard {
+                        Text(stringResource(R.string.npmorphe_browser_general), style = MaterialTheme.typography.titleMedium)
+                        ChoiceRow(stringResource(R.string.npmorphe_browser_search_engine), snapshot.searchEngine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)) { selectionDialog = "engine" }
+                        if (snapshot.searchEngine == BrowserSearchEngine.CUSTOM) {
+                            Text(snapshot.customSearchUrl.ifBlank { stringResource(R.string.npmorphe_browser_custom_search_hint) }, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { searchDraft = snapshot.customSearchUrl; editingSearch = true }) { Text(stringResource(R.string.npmorphe_settings_edit_url)) }
                         }
-                    }
-                    if (snapshot.searchEngine == BrowserSearchEngine.CUSTOM) {
-                        Text(snapshot.customSearchUrl.ifBlank { stringResource(R.string.npmorphe_browser_custom_search_hint) }, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { searchDraft = snapshot.customSearchUrl; editingSearch = true }) { Text(stringResource(R.string.npmorphe_settings_edit_url)) }
-                    }
-                    Text(stringResource(R.string.npmorphe_browser_startup_page), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { expandedStartupPage = true }) {
-                        Text(stringResource(when (startupPage) {
-                            "LAST_VISITED" -> R.string.npmorphe_browser_startup_last
-                            "CUSTOM" -> R.string.npmorphe_browser_startup_custom
-                            else -> R.string.npmorphe_browser_startup_apk
-                        }))
-                    }
-                    DropdownMenu(expanded = expandedStartupPage, onDismissRequest = { expandedStartupPage = false }) {
-                        listOf(
-                            "LAST_VISITED" to R.string.npmorphe_browser_startup_last,
-                            "DEFAULT_APK" to R.string.npmorphe_browser_startup_apk,
-                            "CUSTOM" to R.string.npmorphe_browser_startup_custom
-                        ).forEach { (value, label) ->
-                            DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = {
-                                expandedStartupPage = false
-                                scope.launch { preferences.browserStartupPage.update(value) }
+                        ChoiceRow(
+                            stringResource(R.string.npmorphe_browser_startup_page),
+                            stringResource(when (startupPage) {
+                                "LAST_VISITED" -> R.string.npmorphe_browser_startup_last
+                                "CUSTOM" -> R.string.npmorphe_browser_startup_custom
+                                else -> R.string.npmorphe_browser_startup_apk
                             })
+                        ) { selectionDialog = "startup" }
+                        if (startupPage == "CUSTOM") {
+                            OutlinedTextField(homepageDraft, { homepageDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.npmorphe_browser_custom_homepage_hint)) }, singleLine = true)
+                            TextButton(onClick = {
+                                if (homepageDraft.startsWith("https://") || homepageDraft.startsWith("http://")) scope.launch { preferences.browserCustomHomepage.update(homepageDraft.trim()) }
+                                else Toast.makeText(context, R.string.npmorphe_browser_custom_homepage_hint, Toast.LENGTH_SHORT).show()
+                            }) { Text(stringResource(R.string.save)) }
                         }
                     }
-                    if (startupPage == "CUSTOM") {
-                        OutlinedTextField(homepageDraft, { homepageDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.npmorphe_browser_custom_homepage_hint)) }, singleLine = true)
-                        TextButton(onClick = {
-                            if (homepageDraft.startsWith("https://") || homepageDraft.startsWith("http://")) scope.launch { preferences.browserCustomHomepage.update(homepageDraft.trim()) }
-                            else Toast.makeText(context, R.string.npmorphe_browser_custom_homepage_hint, Toast.LENGTH_SHORT).show()
-                        }) { Text(stringResource(R.string.save)) }
-                    }
-                    Text(stringResource(R.string.npmorphe_browser_toolbar_position), style = MaterialTheme.typography.titleSmall)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.RadioButton(selected = toolbarPosition == "TOP", onClick = { scope.launch { preferences.browserToolbarPosition.update("TOP") } })
-                        Text(stringResource(R.string.npmorphe_browser_toolbar_top))
-                        androidx.compose.material3.RadioButton(selected = toolbarPosition == "BOTTOM", onClick = { scope.launch { preferences.browserToolbarPosition.update("BOTTOM") } })
-                        Text(stringResource(R.string.npmorphe_browser_toolbar_bottom))
-                    }
-                    BrowserSwitchRow(stringResource(R.string.npmorphe_browser_auto_hide_toolbar), autoHideToolbar) { scope.launch { preferences.browserAutoHideToolbar.update(it) } }
-                    BrowserSwitchRow(stringResource(R.string.npmorphe_browser_pull_to_refresh), pullToRefresh) { scope.launch { preferences.browserPullToRefresh.update(it) } }
-                    BrowserSwitchRow(stringResource(R.string.npmorphe_browser_default_desktop_mode), defaultDesktopMode) { scope.launch { preferences.browserDesktopModeDefault.update(it) } }
-                    Text(stringResource(R.string.npmorphe_browser_user_agent), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { expandedUserAgent = true }) {
-                        Text(stringResource(when (userAgentMode) {
-                            "DESKTOP" -> R.string.npmorphe_browser_user_agent_desktop
-                            "CUSTOM" -> R.string.npmorphe_browser_user_agent_custom
-                            else -> R.string.npmorphe_browser_user_agent_mobile
-                        }))
-                    }
-                    DropdownMenu(expanded = expandedUserAgent, onDismissRequest = { expandedUserAgent = false }) {
+                }
+                item {
+                    SettingsCard {
+                        Text(stringResource(R.string.npmorphe_browser_appearance_gestures), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.npmorphe_browser_toolbar_position), style = MaterialTheme.typography.titleSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = toolbarPosition == "TOP", onClick = { scope.launch { preferences.browserToolbarPosition.update("TOP") } })
+                            Text(stringResource(R.string.npmorphe_browser_toolbar_top))
+                            androidx.compose.material3.RadioButton(selected = toolbarPosition == "BOTTOM", onClick = { scope.launch { preferences.browserToolbarPosition.update("BOTTOM") } })
+                            Text(stringResource(R.string.npmorphe_browser_toolbar_bottom))
+                        }
+                        BrowserSwitchRow(stringResource(R.string.npmorphe_browser_auto_hide_toolbar), autoHideToolbar) { scope.launch { preferences.browserAutoHideToolbar.update(it) } }
+                        BrowserSwitchRow(stringResource(R.string.npmorphe_browser_pull_to_refresh), pullToRefresh) { scope.launch { preferences.browserPullToRefresh.update(it) } }
+                        Text(stringResource(R.string.npmorphe_browser_quick_actions), style = MaterialTheme.typography.titleSmall)
                         listOf(
-                            "MOBILE" to R.string.npmorphe_browser_user_agent_mobile,
-                            "DESKTOP" to R.string.npmorphe_browser_user_agent_desktop,
-                            "CUSTOM" to R.string.npmorphe_browser_user_agent_custom
-                        ).forEach { (value, label) ->
-                            DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = {
-                                expandedUserAgent = false
-                                scope.launch { preferences.browserUserAgentMode.update(value) }
+                            "FORWARD" to R.string.npmorphe_browser_action_forward,
+                            "BOOKMARK" to R.string.npmorphe_browser_action_bookmark,
+                            "DOWNLOADS" to R.string.npmorphe_downloads_title,
+                            "REFRESH" to R.string.refresh,
+                            "SHARE" to R.string.share
+                        ).forEach { (key, label) ->
+                            BrowserSwitchRow(stringResource(label), key in quickActions) { enabled ->
+                                scope.launch { preferences.browserQuickActions.update(if (enabled) quickActions + key else quickActions - key) }
+                            }
+                        }
+                    }
+                }
+                item {
+                    SettingsCard {
+                        Text(stringResource(R.string.npmorphe_browser_page_privacy), style = MaterialTheme.typography.titleMedium)
+                        BrowserSwitchRow(stringResource(R.string.npmorphe_browser_default_desktop_mode), defaultDesktopMode) { scope.launch { preferences.browserDesktopModeDefault.update(it) } }
+                        ChoiceRow(
+                            stringResource(R.string.npmorphe_browser_user_agent),
+                            stringResource(when (userAgentMode) {
+                                "DESKTOP" -> R.string.npmorphe_browser_user_agent_desktop
+                                "CUSTOM" -> R.string.npmorphe_browser_user_agent_custom
+                                else -> R.string.npmorphe_browser_user_agent_mobile
                             })
+                        ) { selectionDialog = "agent" }
+                        if (userAgentMode == "CUSTOM") {
+                            OutlinedTextField(userAgentDraft, { userAgentDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.npmorphe_browser_user_agent_custom)) })
+                            TextButton(onClick = { scope.launch { preferences.browserCustomUserAgent.update(userAgentDraft.trim()) } }) { Text(stringResource(R.string.save)) }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.npmorphe_browser_ad_blocker), style = MaterialTheme.typography.titleSmall)
+                                Text(stringResource(R.string.npmorphe_browser_ad_blocker_description), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(checked = snapshot.adBlockEnabled, onCheckedChange = repository::setAdBlockEnabled)
                         }
                     }
-                    if (userAgentMode == "CUSTOM") {
-                        OutlinedTextField(userAgentDraft, { userAgentDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.npmorphe_browser_user_agent_custom)) })
-                        TextButton(onClick = { scope.launch { preferences.browserCustomUserAgent.update(userAgentDraft.trim()) } }) { Text(stringResource(R.string.save)) }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.npmorphe_browser_ad_blocker), style = MaterialTheme.typography.titleSmall)
-                            Text(stringResource(R.string.npmorphe_browser_ad_blocker_description), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Switch(checked = snapshot.adBlockEnabled, onCheckedChange = repository::setAdBlockEnabled)
-                    }
-                    TextButton(onClick = { showAutoDeleteOptions = true }) { Text(stringResource(R.string.npmorphe_download_auto_delete_mode)) }
-                    Text(
-                        text = stringResource(when (autoDeleteMode) {
+                }
+                item {
+                    SettingsCard {
+                        Text(stringResource(R.string.npmorphe_browser_downloads_extensions), style = MaterialTheme.typography.titleMedium)
+                        ChoiceRow(stringResource(R.string.npmorphe_download_auto_delete_mode), stringResource(when (autoDeleteMode) {
                             DownloadAutoDeleteMode.AFTER_INSTALL -> R.string.npmorphe_download_delete_after_install
                             DownloadAutoDeleteMode.AFTER_PATCH -> R.string.npmorphe_download_delete_after_patch
                             DownloadAutoDeleteMode.KEEP_MANUALLY -> R.string.npmorphe_download_keep_manual
-                        }),
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                        })) { selectionDialog = "cleanup" }
+                        Row(
+                            Modifier.fillMaxWidth().clickable { context.startActivity(BrowserSettingsActivity.intent(context, startUrl, BrowserSettingsActivity.PAGE_USERSCRIPTS)) }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.npmorphe_browser_userscripts), style = MaterialTheme.typography.titleSmall)
+                                Text(stringResource(R.string.npmorphe_browser_userscript_manage), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
             if (page == BrowserSettingsActivity.PAGE_BOOKMARKS) item {
@@ -327,9 +323,9 @@ private fun BrowserSettingsScreen(
                     }
                 }
             }
-            if (page == BrowserSettingsActivity.PAGE_SETTINGS || page == BrowserSettingsActivity.PAGE_USERSCRIPTS) item {
+            if (page == BrowserSettingsActivity.PAGE_USERSCRIPTS) item {
                 SectionTitle(stringResource(R.string.npmorphe_browser_userscripts)) {
-                    TextButton(onClick = { scriptText = "" }) { Text(stringResource(R.string.npmorphe_browser_add_script)) }
+                    TextButton(onClick = { editingScriptId = null; scriptText = "" }) { Text(stringResource(R.string.npmorphe_browser_add_script)) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { scriptPicker.launch(arrayOf("text/*", "application/javascript", "application/x-javascript")) }) {
@@ -338,8 +334,13 @@ private fun BrowserSettingsScreen(
                     OutlinedButton(onClick = { scriptUrl = "" }) { Text(stringResource(R.string.npmorphe_browser_install_script_url)) }
                 }
             }
-            if ((page == BrowserSettingsActivity.PAGE_SETTINGS || page == BrowserSettingsActivity.PAGE_USERSCRIPTS) && snapshot.userScripts.isEmpty()) item { Text(stringResource(R.string.npmorphe_browser_no_scripts), style = MaterialTheme.typography.bodyMedium) }
-            if (page == BrowserSettingsActivity.PAGE_SETTINGS || page == BrowserSettingsActivity.PAGE_USERSCRIPTS) items(snapshot.userScripts, key = { it.id }) { script -> ScriptRow(script, repository) }
+            if (page == BrowserSettingsActivity.PAGE_USERSCRIPTS && snapshot.userScripts.isEmpty()) item { Text(stringResource(R.string.npmorphe_browser_no_scripts), style = MaterialTheme.typography.bodyMedium) }
+            if (page == BrowserSettingsActivity.PAGE_USERSCRIPTS) items(snapshot.userScripts, key = { it.id }) { script ->
+                ScriptRow(script, repository) {
+                    editingScriptId = script.id
+                    scriptText = script.source
+                }
+            }
         }
     }
 
@@ -356,6 +357,65 @@ private fun BrowserSettingsScreen(
             } else Toast.makeText(context, R.string.npmorphe_browser_custom_search_hint, Toast.LENGTH_LONG).show()
         }
     )
+    val choice = selectionDialog
+    if (choice != null) {
+        val options = when (choice) {
+            "engine" -> BrowserSearchEngine.entries.map { engine -> engine.name to engine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase) }
+            "startup" -> listOf(
+                "LAST_VISITED" to context.getString(R.string.npmorphe_browser_startup_last),
+                "DEFAULT_APK" to context.getString(R.string.npmorphe_browser_startup_apk),
+                "CUSTOM" to context.getString(R.string.npmorphe_browser_startup_custom)
+            )
+            "agent" -> listOf(
+                "MOBILE" to context.getString(R.string.npmorphe_browser_user_agent_mobile),
+                "DESKTOP" to context.getString(R.string.npmorphe_browser_user_agent_desktop),
+                "CUSTOM" to context.getString(R.string.npmorphe_browser_user_agent_custom)
+            )
+            else -> DownloadAutoDeleteMode.entries.map { mode -> mode.name to context.getString(when (mode) {
+                DownloadAutoDeleteMode.AFTER_INSTALL -> R.string.npmorphe_download_delete_after_install
+                DownloadAutoDeleteMode.AFTER_PATCH -> R.string.npmorphe_download_delete_after_patch
+                DownloadAutoDeleteMode.KEEP_MANUALLY -> R.string.npmorphe_download_keep_manual
+            }) }
+        }
+        val selected = when (choice) {
+            "engine" -> snapshot.searchEngine.name
+            "startup" -> startupPage
+            "agent" -> userAgentMode
+            else -> autoDeleteMode.name
+        }
+        AlertDialog(
+            onDismissRequest = { selectionDialog = null },
+            title = { Text(stringResource(when (choice) {
+                "engine" -> R.string.npmorphe_browser_search_engine
+                "startup" -> R.string.npmorphe_browser_startup_page
+                "agent" -> R.string.npmorphe_browser_user_agent
+                else -> R.string.npmorphe_download_auto_delete_mode
+            })) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    options.forEach { (value, label) ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            when (choice) {
+                                "engine" -> {
+                                    val engine = BrowserSearchEngine.valueOf(value)
+                                    repository.setSearchEngine(engine)
+                                    if (engine == BrowserSearchEngine.CUSTOM) { searchDraft = snapshot.customSearchUrl; editingSearch = true }
+                                }
+                                "startup" -> scope.launch { preferences.browserStartupPage.update(value) }
+                                "agent" -> scope.launch { preferences.browserUserAgentMode.update(value) }
+                                else -> scope.launch { preferences.downloadAutoDeleteMode.update(DownloadAutoDeleteMode.valueOf(value)) }
+                            }
+                            selectionDialog = null
+                        }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = value == selected, onClick = null)
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectionDialog = null }) { Text(stringResource(R.string.close)) } }
+        )
+    }
     if (editingBookmark != null) BookmarkEditor(
         title = bookmarkTitle, url = bookmarkUrl, pinned = bookmarkPinned,
         onTitleChange = { bookmarkTitle = it }, onUrlChange = { bookmarkUrl = it }, onPinnedChange = { bookmarkPinned = it },
@@ -375,8 +435,10 @@ private fun BrowserSettingsScreen(
         label = stringResource(R.string.npmorphe_browser_script_source),
         multiline = true,
         onDismiss = { scriptText = null },
-        onSave = { raw -> runCatching { repository.addUserScript(raw) }
-            .onSuccess { scriptText = null }
+        onSave = { raw -> runCatching {
+            editingScriptId?.let { repository.updateUserScript(it, raw) } ?: repository.addUserScript(raw)
+        }
+            .onSuccess { scriptText = null; editingScriptId = null }
             .onFailure { Toast.makeText(context, it.message ?: "Invalid script", Toast.LENGTH_LONG).show() }
         }
     )
@@ -402,8 +464,9 @@ private fun BrowserSettingsScreen(
                         DownloadAutoDeleteMode.AFTER_PATCH -> stringResource(R.string.npmorphe_download_delete_after_patch)
                         DownloadAutoDeleteMode.KEEP_MANUALLY -> stringResource(R.string.npmorphe_download_keep_manual)
                     }
-                    TextButton(onClick = { scope.launch { preferences.downloadAutoDeleteMode.update(mode) }; showAutoDeleteOptions = false }) {
-                        Text(if (autoDeleteMode == mode) "✓ $label" else label)
+                    Row(Modifier.fillMaxWidth().clickable { scope.launch { preferences.downloadAutoDeleteMode.update(mode) }; showAutoDeleteOptions = false }, verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(selected = autoDeleteMode == mode, onClick = null)
+                        Text(label)
                     }
                 }
             }
@@ -413,7 +476,7 @@ private fun BrowserSettingsScreen(
 }
 
 @Composable
-private fun ScriptRow(script: BrowserUserScript, repository: BrowserDataRepository) {
+private fun ScriptRow(script: BrowserUserScript, repository: BrowserDataRepository, onEdit: () -> Unit) {
     SettingsCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -422,7 +485,24 @@ private fun ScriptRow(script: BrowserUserScript, repository: BrowserDataReposito
             }
             Switch(checked = script.enabled, onCheckedChange = { repository.setUserScriptEnabled(script.id, it) })
         }
-        TextButton(onClick = { repository.deleteUserScript(script.id) }) { Text(stringResource(R.string.delete)) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onEdit) { Text(stringResource(R.string.npmorphe_settings_edit_url)) }
+            TextButton(onClick = { repository.deleteUserScript(script.id) }) { Text(stringResource(R.string.delete)) }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceRow(label: String, selected: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            Text(selected, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

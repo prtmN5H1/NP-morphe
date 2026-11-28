@@ -135,6 +135,12 @@ class BrowserDataRepository(
         return script
     }
 
+    fun updateUserScript(id: String, raw: String): BrowserUserScript {
+        val updated = parseUserScript(raw).copy(id = id)
+        mutate { current -> current.copy(userScripts = current.userScripts.map { if (it.id == id) updated else it }) }
+        return updated
+    }
+
     suspend fun installUserScript(url: String): BrowserUserScript = withContext(Dispatchers.IO) {
         val safeUrl = validWebUrl(url) ?: error("Enter a valid http or https URL")
         val request = Request.Builder().url(safeUrl).header("Accept", "text/javascript, application/javascript, */*").build()

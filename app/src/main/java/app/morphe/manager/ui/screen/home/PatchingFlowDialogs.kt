@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +58,7 @@ import app.morphe.manager.domain.bundles.*
 import app.morphe.manager.ui.screen.shared.*
 import app.morphe.manager.ui.viewmodel.InvalidSignatureDialogState
 import app.morphe.manager.util.AppCardColorDefaults
+import app.morphe.manager.util.formatBytes
 import app.morphe.manager.util.androidVersionName
 import app.morphe.manager.util.copyableVersion
 import app.morphe.manager.util.getRelativeTimeString
@@ -377,11 +379,12 @@ private fun DownloadedBaseApkCard(
     onSave: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     Surface(
         shape = RoundedCornerShape(Defaults.CornerLarge),
         color = MaterialTheme.colorScheme.surfaceColorAtElevation(2.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onUse)
     ) {
         Column(
             modifier = Modifier.padding(15.dp),
@@ -396,7 +399,7 @@ private fun DownloadedBaseApkCard(
                 text = stringResource(
                     R.string.npmorphe_downloaded_apk_info,
                     apk.file.name,
-                    readableApkSize(apk.file.length()),
+                    context.formatBytes(apk.file.length()),
                     apk.requestedVersion?.takeIf(String::isNotBlank) ?: "—"
                 ),
                 style = MaterialTheme.typography.bodySmall,
@@ -407,9 +410,6 @@ private fun DownloadedBaseApkCard(
                 horizontalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(onClick = onUse, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.npmorphe_downloaded_apk_use))
-                }
                 TextButton(onClick = onSave) {
                     Text(stringResource(R.string.npmorphe_downloaded_apk_save))
                 }
@@ -419,12 +419,6 @@ private fun DownloadedBaseApkCard(
             }
         }
     }
-}
-
-private fun readableApkSize(bytes: Long): String = if (bytes >= 1024L * 1024L) {
-    String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
-} else {
-    String.format(Locale.getDefault(), "%.0f KB", bytes / 1024.0)
 }
 
 /**

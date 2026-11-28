@@ -255,6 +255,10 @@ class PreferencesManager(
     val browserCustomUserAgent = stringPreference("browser_custom_user_agent", "")
     val browserStartupPage = stringPreference("browser_startup_page", "DEFAULT_APK")
     val browserCustomHomepage = stringPreference("browser_custom_homepage", "")
+    val browserQuickActions = stringSetPreference(
+        "browser_quick_actions",
+        setOf("FORWARD", "BOOKMARK", "DOWNLOADS", "REFRESH", "SHARE")
+    )
 
     /** Whether a batch queue asks the trusted helper for APKs that are missing or behind on its own. */
     val autoDownloadApkHelpersInBatch = booleanPreference("auto_download_apk_helpers_in_batch", false)
@@ -472,6 +476,7 @@ class PreferencesManager(
         val browserCustomUserAgent: String? = null,
         val browserStartupPage: String? = null,
         val browserCustomHomepage: String? = null,
+        val browserQuickActions: Set<String>? = null,
         val patcherCompletionSound: Boolean? = null,
         val patcherSuccessSoundUri: String? = null,
         val patcherErrorSoundUri: String? = null,
@@ -560,6 +565,7 @@ class PreferencesManager(
                 browserCustomUserAgent = browserCustomUserAgent.takeIf { patching },
                 browserStartupPage = browserStartupPage.takeIf { patching },
                 browserCustomHomepage = browserCustomHomepage.takeIf { patching },
+                browserQuickActions = browserQuickActions.takeIf { patching },
                 patcherCompletionSound = patcherCompletionSound.takeIf { patching },
                 patcherSuccessSoundUri = patcherSuccessSoundUri.takeIf { patching },
                 patcherErrorSoundUri = patcherErrorSoundUri.takeIf { patching },
@@ -635,6 +641,7 @@ class PreferencesManager(
         browserCustomUserAgent = browserCustomUserAgent.get(),
         browserStartupPage = browserStartupPage.get(),
         browserCustomHomepage = browserCustomHomepage.get(),
+        browserQuickActions = browserQuickActions.get(),
         patcherCompletionSound = patcherCompletionSound.get(),
         patcherSuccessSoundUri = patcherSuccessSoundUri.get(),
         patcherErrorSoundUri = patcherErrorSoundUri.get()
@@ -736,6 +743,7 @@ class PreferencesManager(
         snapshot.browserCustomUserAgent?.let { browserCustomUserAgent.value = it }
         snapshot.browserStartupPage?.let { browserStartupPage.value = it }
         snapshot.browserCustomHomepage?.let { browserCustomHomepage.value = it }
+        snapshot.browserQuickActions?.let { browserQuickActions.value = it }
         snapshot.patcherCompletionSound?.let { patcherCompletionSound.value = it }
         snapshot.patcherSuccessSoundUri?.let { patcherSuccessSoundUri.value = it }
         snapshot.patcherErrorSoundUri?.let { patcherErrorSoundUri.value = it }

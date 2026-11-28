@@ -91,7 +91,7 @@ internal fun PatchHistoryContent(
         entries.filter { query.isBlank() || it.appName.contains(query, true) || it.packageName.contains(query, true) ||
             it.outputVersionName.orEmpty().contains(query, true) || it.patchSources.any { source -> source.contains(query, true) } }
     }
-    Column(modifier = modifier.fillMaxWidth().widthIn(max = 740.dp), verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)) {
+    Column(modifier = modifier.fillMaxWidth().widthIn(max = 780.dp), verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query,
@@ -119,8 +119,8 @@ internal fun PatchHistoryContent(
     LazyColumn(
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 740.dp)
-            .heightIn(max = 640.dp),
+            .widthIn(max = 780.dp)
+            .heightIn(max = 700.dp),
         verticalArrangement = Arrangement.spacedBy(Defaults.SpaceSmall)
     ) {
         val sortedEntries = filteredEntries.sortedByDescending { it.patchCompletedAtMillis }

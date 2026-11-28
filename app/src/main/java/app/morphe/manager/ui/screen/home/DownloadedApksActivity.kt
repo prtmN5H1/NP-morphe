@@ -61,6 +61,7 @@ import app.morphe.manager.ui.theme.ThemeTraits
 import app.morphe.manager.ui.theme.resolveThemeStyle
 import app.morphe.manager.ui.screen.shared.AppIcon
 import app.morphe.manager.util.SOURCE_ARCHIVE_MIMETYPE
+import app.morphe.manager.util.formatBytes
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -241,8 +242,8 @@ private fun DownloadCard(
                     Text(record.fileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
-            Text("${statusLabel(record.status)} · ${formatBytes(record.downloadedBytes)}${if (record.totalBytes > 0) " / ${formatBytes(record.totalBytes)}" else ""}", style = MaterialTheme.typography.bodySmall)
-            if (record.status == ApkDownloadStatus.DOWNLOADING && record.bytesPerSecond > 0L) Text("${formatBytes(record.bytesPerSecond)}/s", style = MaterialTheme.typography.bodySmall)
+            Text("${statusLabel(record.status)} · ${context.formatBytes(record.downloadedBytes)}${if (record.totalBytes > 0) " / ${context.formatBytes(record.totalBytes)}" else ""}", style = MaterialTheme.typography.bodySmall)
+            if (record.status == ApkDownloadStatus.DOWNLOADING && record.bytesPerSecond > 0L) Text("${context.formatBytes(record.bytesPerSecond)}/s", style = MaterialTheme.typography.bodySmall)
             if (record.status in setOf(ApkDownloadStatus.DOWNLOADING, ApkDownloadStatus.QUEUED) && record.totalBytes > 0L) {
                 LinearProgressIndicator(
                     progress = { (record.downloadedBytes.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f) },
@@ -251,7 +252,7 @@ private fun DownloadCard(
             }
             if (record.versionName != null || record.versionCode != null || record.timestamp > 0L) {
                 val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(record.timestamp))
-                Text(listOfNotNull(record.versionName, record.versionCode?.let { "#$it" }, formatBytes(File(record.filePath).takeIf(File::isFile)?.length() ?: record.downloadedBytes), date).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(listOfNotNull(record.versionName, record.versionCode?.let { "#$it" }, context.formatBytes(File(record.filePath).takeIf(File::isFile)?.length() ?: record.downloadedBytes), date).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             record.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -308,5 +309,3 @@ private fun statusLabel(status: ApkDownloadStatus) = when (status) {
     ApkDownloadStatus.COMPLETED -> "Completed"
     ApkDownloadStatus.FAILED -> "Failed"
 }
-
-private fun formatBytes(bytes: Long) = String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))

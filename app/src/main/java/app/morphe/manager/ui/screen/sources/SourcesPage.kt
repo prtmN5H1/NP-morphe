@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morphe.manager.BuildConfig
 import app.morphe.manager.R
 import app.morphe.manager.domain.bundles.*
+import app.morphe.manager.domain.installer.InstallerFileProvider
 import app.morphe.manager.domain.bundles.PatchBundleSource.Extensions.hasPrereleaseChannel
 import app.morphe.manager.domain.bundles.PatchBundleSource.Extensions.isDefault
 import app.morphe.manager.domain.bundles.PatchBundleSource.Extensions.isHeldBack
@@ -186,6 +187,7 @@ fun SourcesPage(
         onboardingState = onboardingState,
         alertsHeight = alertsHeight,
         onHeaderHeightChange = onHeaderHeightChange,
+        importExportViewModel = importExportViewModel,
         onExportArchive = { uids ->
             if (uids.isNotEmpty()) {
                 pendingArchiveExportUids.value = uids
@@ -341,6 +343,7 @@ private fun SourcesPageContent(
     onboardingState: OnboardingState?,
     alertsHeight: () -> Dp,
     onHeaderHeightChange: (Dp) -> Unit,
+    importExportViewModel: ImportExportViewModel,
     onExportArchive: (Set<Int>) -> Unit,
     addSourcePanel: @Composable () -> Unit,
     onDelete: (List<PatchBundleSource>) -> Unit,
@@ -367,7 +370,10 @@ private fun SourcesPageContent(
     val sourceFilterPreference by prefs.sourceFilterMode.getAsState()
     val sourceGroupsPreference by prefs.customSourceGroups.getAsState()
     val sourceGroupFilter by prefs.sourceGroupFilter.getAsState()
-    val sourceGroups = remember(sourceGroupsPreference) { readCustomSourceGroups(sourceGroupsPreference) }
+    val storedSourceGroups = remember(sourceGroupsPreference) { readCustomSourceGroups(sourceGroupsPreference) }
+    var editedSourceGroups by remember { mutableStateOf<List<CustomSourceGroup>?>(null) }
+    val sourceGroups = editedSourceGroups ?: storedSourceGroups
+    LaunchedEffect(sourceGroupsPreference) { editedSourceGroups = null }
     val activeSourceGroup = remember(sourceGroups, sourceGroupFilter) {
         sourceGroups.firstOrNull { it.id == sourceGroupFilter }
     }
@@ -375,10 +381,14 @@ private fun SourcesPageContent(
         if (sourceGroupFilter != "ALL" && activeSourceGroup == null) prefs.sourceGroupFilter.update("ALL")
     }
     var showSourceGroupEditor by rememberSaveable { mutableStateOf(false) }
-    var sourceGroupMenuExpanded by remember { mutableStateOf(false) }
     var editingSourceGroupId by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceGroupName by rememberSaveable { mutableStateOf("") }
     var sourceGroupUids by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var sourceGroupQuery by rememberSaveable { mutableStateOf("") }
+    var showGroupMembershipPicker by remember { mutableStateOf(false) }
+    var membershipSourceUids by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var quickEditGroupId by remember { mutableStateOf<String?>(null) }
+    var quickEditGroupName by rememberSaveable { mutableStateOf("") }
     val autoUpdatesDisabled by prefs.bundleAutoUpdatesDisabled.getAsState()
     val loadingPausedUids by prefs.bundleLoadingPaused.getAsState()
     val versionPins by prefs.bundleVersionPins.getAsState()
@@ -634,11 +644,28 @@ private fun SourcesPageContent(
         editingSourceGroupId = group?.id
         sourceGroupName = group?.name.orEmpty()
         sourceGroupUids = group?.sourceUids.orEmpty()
+        sourceGroupQuery = ""
         showSourceGroupEditor = true
     }
 
     fun persistSourceGroups(groups: List<CustomSourceGroup>) {
+        editedSourceGroups = groups
         scope.launch { prefs.customSourceGroups.update(writeCustomSourceGroups(groups)) }
+    }
+
+    fun shareSourceGroup(group: CustomSourceGroup) {
+        scope.launch {
+            runCatching {
+                val file = importExportViewModel.createSourceGroupFile(group.name, group.sourceUids)
+                val uri = InstallerFileProvider.getUriForFile(context, file)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = SOURCE_ARCHIVE_MIMETYPE
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(share, null))
+            }.onFailure { Toast.makeText(context, it.message ?: context.getString(R.string.sources_archive_export_failed), Toast.LENGTH_LONG).show() }
+        }
     }
 
     // What the options panel offers
@@ -651,7 +678,22 @@ private fun SourcesPageContent(
         },
         listOptionSection(
             R.string.filter, MaterialSymbols.Rounded.Filter_list, sourceFilter, SourceFilterMode.ALL
-        ) { selected -> scope.launch { prefs.sourceFilterMode.update(selected.name) } }
+        ) { selected -> scope.launch { prefs.sourceFilterMode.update(selected.name) } },
+        ListOptionSection(
+            titleRes = R.string.npmorphe_source_groups_filter,
+            icon = MaterialSymbols.Rounded.Group,
+            current = sourceGroupFilter.takeIf { it == "ALL" || sourceGroups.any { group -> group.id == it } } ?: "ALL",
+            default = "ALL",
+            options = buildList {
+                add(SortModeOption("ALL", stringResource(R.string.npmorphe_source_groups_all)))
+                sourceGroups.forEach { add(SortModeOption(it.id, it.name)) }
+                add(SortModeOption("__MANAGE__", stringResource(R.string.npmorphe_source_groups_manage)))
+            },
+            onSelect = { selected ->
+                if (selected == "__MANAGE__") editSourceGroup(null)
+                else scope.launch { prefs.sourceGroupFilter.update(selected) }
+            }
+        )
     )
 
     val reorder = if (state.isReordering) {
@@ -670,7 +712,16 @@ private fun SourcesPageContent(
     PinnedHeaderPage(
         header = {
             PageHeader(
-                title = stringResource(R.string.sources),
+                title = activeSourceGroup?.name ?: stringResource(R.string.sources),
+                modifier = Modifier.combinedClickable(
+                    onClick = {
+                        activeSourceGroup?.let { group ->
+                            quickEditGroupId = group.id
+                            quickEditGroupName = group.name
+                        }
+                    },
+                    onLongClick = { activeSourceGroup?.let(::editSourceGroup) }
+                ),
                 subtitle = if (reorder != null) {
                     stringResource(R.string.reorder_list_hint)
                 } else {
@@ -709,34 +760,7 @@ private fun SourcesPageContent(
                 visible = state.isListOptionsOpen,
                 sections = listOptions,
                 onClose = { state.isListOptionsOpen = false },
-                modifier = Modifier.fillMaxWidth(),
-                additionalContent = {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = Defaults.SpaceMedium)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.npmorphe_source_groups_filter), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                            Box {
-                                TextButton(onClick = { sourceGroupMenuExpanded = true }) {
-                                    Text(activeSourceGroup?.name ?: stringResource(R.string.npmorphe_source_groups_all), maxLines = 1)
-                                }
-                                DropdownMenu(expanded = sourceGroupMenuExpanded, onDismissRequest = { sourceGroupMenuExpanded = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.npmorphe_source_groups_all)) },
-                                        onClick = { sourceGroupMenuExpanded = false; scope.launch { prefs.sourceGroupFilter.update("ALL") } }
-                                    )
-                                    sourceGroups.forEach { group ->
-                                        DropdownMenuItem(
-                                            text = { Text(group.name) },
-                                            onClick = { sourceGroupMenuExpanded = false; scope.launch { prefs.sourceGroupFilter.update(group.id) } }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        TextButton(onClick = { editSourceGroup(null) }) {
-                            Text(stringResource(R.string.npmorphe_source_groups_manage))
-                        }
-                    }
-                }
+                modifier = Modifier.fillMaxWidth()
             )
             SourcesSelectionBar(
                 state = state,
@@ -753,6 +777,10 @@ private fun SourcesPageContent(
                 onSetExperimentalVersions = ::setExperimentalVersions,
                 onSetAutoUpdate = ::setAutoUpdate,
                 onSetLoadingPaused = ::setLoadingPaused,
+                onGroup = { selected ->
+                    membershipSourceUids = selected.mapTo(mutableSetOf()) { it.uid }
+                    showGroupMembershipPicker = true
+                },
                 onShare = { bundles -> bundlesToShare.value = bundles },
                 onExport = { bundles -> onExportArchive(bundles.mapTo(mutableSetOf()) { it.uid }) },
                 onSelectVersions = { bundles ->
@@ -1018,9 +1046,10 @@ private fun SourcesPageContent(
         AlertDialog(
             onDismissRequest = { showSourceGroupEditor = false },
             title = { Text(stringResource(R.string.npmorphe_source_groups_title)) },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
             text = {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth().widthIn(max = 720.dp).heightIn(max = 620.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
@@ -1030,19 +1059,34 @@ private fun SourcesPageContent(
                         label = { Text(stringResource(R.string.npmorphe_source_groups_name)) },
                         singleLine = true
                     )
+                    OutlinedTextField(
+                        value = sourceGroupQuery,
+                        onValueChange = { sourceGroupQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.npmorphe_source_groups_search)) },
+                        singleLine = true
+                    )
                     sourceGroups.forEach { group ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            color = if (editingSourceGroupId == group.id) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (editingSourceGroupId == group.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                             Text(group.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { shareSourceGroup(group) }) { Text(stringResource(R.string.share)) }
                             TextButton(onClick = { editSourceGroup(group) }) { Text(stringResource(R.string.rename)) }
                             TextButton(onClick = {
                                 persistSourceGroups(sourceGroups.filterNot { it.id == group.id })
                                 if (sourceGroupFilter == group.id) scope.launch { prefs.sourceGroupFilter.update("ALL") }
                             }) { Text(stringResource(R.string.delete)) }
+                            }
                         }
                     }
                     HorizontalDivider()
                     Text(stringResource(R.string.sources), style = MaterialTheme.typography.titleSmall)
-                    sources.forEach { source ->
+                    sources.filter { sourceGroupQuery.isBlank() || it.displayTitle.contains(sourceGroupQuery, true) }.forEach { source ->
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Checkbox(
                                 checked = source.uid in sourceGroupUids,
@@ -1076,6 +1120,85 @@ private fun SourcesPageContent(
                     sourceGroupUids = emptySet()
                     showSourceGroupEditor = false
                 }) { Text(stringResource(android.R.string.cancel)) }
+            }
+        )
+    }
+
+    if (showGroupMembershipPicker) {
+        AlertDialog(
+            onDismissRequest = { showGroupMembershipPicker = false },
+            title = { Text(stringResource(R.string.npmorphe_source_groups_assign)) },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (sourceGroups.isEmpty()) Text(stringResource(R.string.npmorphe_source_groups_empty))
+                    sourceGroups.forEach { group ->
+                        val allSelected = membershipSourceUids.isNotEmpty() && membershipSourceUids.all { it in group.sourceUids }
+                        Surface(
+                            color = if (allSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth().combinedClickable(
+                                onClick = {
+                                    val currentGroups = editedSourceGroups ?: sourceGroups
+                                    val currentGroup = currentGroups.firstOrNull { it.id == group.id } ?: group
+                                    val selectedNow = membershipSourceUids.isNotEmpty() && membershipSourceUids.all { it in currentGroup.sourceUids }
+                                    val next = if (selectedNow) currentGroup.sourceUids - membershipSourceUids else currentGroup.sourceUids + membershipSourceUids
+                                    persistSourceGroups(currentGroups.map { if (it.id == group.id) it.copy(sourceUids = next) else it })
+                                },
+                                onLongClick = { editSourceGroup(group); showGroupMembershipPicker = false }
+                            )
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = allSelected, onCheckedChange = null)
+                                Text(group.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    sourceGroupUids = membershipSourceUids
+                    editingSourceGroupId = null
+                    sourceGroupName = ""
+                    showGroupMembershipPicker = false
+                    showSourceGroupEditor = true
+                }) { Text(stringResource(R.string.npmorphe_source_groups_create)) }
+            },
+            dismissButton = { TextButton(onClick = { showGroupMembershipPicker = false }) { Text(stringResource(R.string.close)) } }
+        )
+    }
+
+    if (quickEditGroupId != null) {
+        AlertDialog(
+            onDismissRequest = { quickEditGroupId = null },
+            title = { Text(stringResource(R.string.npmorphe_source_groups_title)) },
+            text = {
+                OutlinedTextField(
+                    value = quickEditGroupName,
+                    onValueChange = { quickEditGroupName = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.npmorphe_source_groups_name)) },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = quickEditGroupName.isNotBlank(), onClick = {
+                    val id = quickEditGroupId
+                    if (id != null) persistSourceGroups(sourceGroups.map { if (it.id == id) it.copy(name = quickEditGroupName.trim()) else it })
+                    quickEditGroupId = null
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val id = quickEditGroupId
+                        if (id != null) persistSourceGroups(sourceGroups.filterNot { it.id == id })
+                        scope.launch { prefs.sourceGroupFilter.update("ALL") }
+                        quickEditGroupId = null
+                    }) { Text(stringResource(R.string.delete)) }
+                    TextButton(onClick = { quickEditGroupId = null }) { Text(stringResource(android.R.string.cancel)) }
+                }
             }
         )
     }
