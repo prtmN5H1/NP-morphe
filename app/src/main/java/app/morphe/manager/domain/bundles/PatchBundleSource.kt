@@ -234,6 +234,7 @@ sealed class PatchBundleSource(
     }
 
     companion object Extensions {
+        private const val MIN_PATCH_BUNDLE_BYTES = 4L
         private const val STAGING_FILE_NAME = "patches.jar.tmp"
         private const val SIGNING_KEY_FILE_NAME = "signing.key"
         val PatchBundleSource.isDefault inline get() = uid == 0
