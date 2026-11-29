@@ -189,7 +189,7 @@ class InAppBrowserActivity : ComponentActivity() {
     private var editor by mutableStateOf(TextFieldValue(""))
     private var editingAddress by mutableStateOf(false)
     private var loading by mutableStateOf(false)
-    private var progress by mutableIntStateOf(0)
+    private var loadProgress by mutableIntStateOf(0)
     private var pulling by mutableFloatStateOf(0f)
     private var refreshing by mutableStateOf(false)
     private var toolbarHidden by mutableStateOf(false)
@@ -412,7 +412,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 { if (loading) active?.webView?.stopLoading() else active?.webView?.reload() },
                 { page = NpwebPage.HOME }, { page = NpwebPage.TABS }, { menu = true },
                 ::toggleBookmark, data.bookmarks.any { !it.isFolder && it.url == address }, editingAddress, editor, { editor = it },
-                loading, progress, refreshing || pulling > 0, downloadsInProgress.size, toolbarPosition,
+                loading, loadProgress, refreshing || pulling > 0, downloadsInProgress.size, toolbarPosition,
                 showUrlBar, showTabStrip, showNavigationBar, toolbarHidden, tabSnapshot, activeTabId, ::switchTab, ::closeTab
             ) else Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Column(Modifier.fillMaxSize()) {
@@ -1061,7 +1061,7 @@ class InAppBrowserActivity : ComponentActivity() {
                     address = url
                     editor = TextFieldValue(url)
                     loading = false
-                    progress = 100
+                    loadProgress = 100
                     refreshing = false
                     pulling = 0f
                 }
@@ -1098,7 +1098,7 @@ class InAppBrowserActivity : ComponentActivity() {
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, value: Int) {
-                if (view === webView) { progress = value; loading = value < 100; if (value == 100) refreshing = false }
+                if (view === webView) { loadProgress = value; loading = value < 100; if (value == 100) refreshing = false }
             }
             override fun onReceivedTitle(view: WebView, title: String?) { tab.title = title.orEmpty() }
             override fun onReceivedIcon(view: WebView, icon: Bitmap?) { tab.favicon = icon }
