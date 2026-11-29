@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -117,10 +118,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -306,7 +307,13 @@ class InAppBrowserActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (tabs.isEmpty() || isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed) return
+        val sessionPreferences = getSharedPreferences(SESSION_PREFERENCES, Context.MODE_PRIVATE)
+        if (sessionPreferences.getBoolean(CLEAR_TABS_ON_RESUME, false)) {
+            sessionPreferences.edit().remove(CLEAR_TABS_ON_RESUME).apply()
+            closeAllTabs()
+        }
+        if (tabs.isEmpty()) return
         lifecycleScope.launch {
             val oldMode = userAgentMode
             val oldDesktop = desktop
@@ -361,10 +368,12 @@ class InAppBrowserActivity : ComponentActivity() {
             }.onSuccess { browserData.addUserScript(it, uri.lastPathSegment.orEmpty()) }
                 .onFailure { Toast.makeText(context, it.message ?: "Could not import userscript", Toast.LENGTH_LONG).show() }
         }
+        val statusBarColor = MaterialTheme.colorScheme.background.toArgb()
+        val navigationBarColor = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
         val lightStatusBar = MaterialTheme.colorScheme.background.luminance() > 0.5f
         SideEffect {
-            window.statusBarColor = MaterialTheme.colorScheme.background.toArgb()
-            window.navigationBarColor = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
+            window.statusBarColor = statusBarColor
+            window.navigationBarColor = navigationBarColor
             WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightStatusBar
         }
         BackHandler(enabled = !menu && (page != NpwebPage.HOME || active?.webView?.canGoBack() == true)) {
@@ -505,7 +514,7 @@ class InAppBrowserActivity : ComponentActivity() {
                         bookmarkDialog = false
                     }) { Text(stringResource(R.string.save)) }
                 },
-                dismissButton = { TextButton(onClick = { bookmarkDialog = false }) { Text(stringResource(R.string.cancel)) } }
+                dismissButton = { TextButton(onClick = { bookmarkDialog = false }) { Text(stringResource(android.R.string.cancel)) } }
             )
 
             if (folderDialog) AlertDialog(
@@ -513,7 +522,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 title = { Text(stringResource(R.string.npweb_add_folder)) },
                 text = { OutlinedTextField(folderName, { folderName = it }, label = { Text(stringResource(R.string.npweb_folder_name)) }, singleLine = true) },
                 confirmButton = { TextButton(onClick = { browserData.addBookmarkFolder(folderName, folderId); folderDialog = false }) { Text(stringResource(R.string.save)) } },
-                dismissButton = { TextButton(onClick = { folderDialog = false }) { Text(stringResource(R.string.cancel)) } }
+                dismissButton = { TextButton(onClick = { folderDialog = false }) { Text(stringResource(android.R.string.cancel)) } }
             )
 
             if (folderPicker) AlertDialog(
@@ -551,7 +560,7 @@ class InAppBrowserActivity : ComponentActivity() {
                             .onFailure { Toast.makeText(context, it.message ?: "Invalid userscript", Toast.LENGTH_LONG).show() }
                     }) { Text(stringResource(R.string.save)) }
                 },
-                dismissButton = { TextButton(onClick = { scriptDialog = false }) { Text(stringResource(R.string.cancel)) } }
+                dismissButton = { TextButton(onClick = { scriptDialog = false }) { Text(stringResource(android.R.string.cancel)) } }
             )
 
             if (clearDialog) AlertDialog(
@@ -576,7 +585,7 @@ class InAppBrowserActivity : ComponentActivity() {
                         clearDialog = false
                     }) { Text(stringResource(R.string.npweb_confirm_clear)) }
                 },
-                dismissButton = { TextButton(onClick = { clearDialog = false }) { Text(stringResource(R.string.cancel)) } }
+                dismissButton = { TextButton(onClick = { clearDialog = false }) { Text(stringResource(android.R.string.cancel)) } }
             )
         }
     }
@@ -639,10 +648,10 @@ class InAppBrowserActivity : ComponentActivity() {
                     if (editing) BrowserIcon(MaterialSymbols.Rounded.Close, stringResource(R.string.clear), clear, 40)
                     else BrowserIcon(if (loading) MaterialSymbols.Rounded.Close else MaterialSymbols.Rounded.Refresh, stringResource(R.string.npweb_reload), reload, 40)
                 }
-                BrowserIcon(if (bookmarked) MaterialSymbols.Rounded.Bookmark else MaterialSymbols.Rounded.Bookmark_border,
+                BrowserIcon(if (bookmarked) MaterialSymbols.Rounded.Bookmark else MaterialSymbols.Rounded.BookmarkBorder,
                     stringResource(if (bookmarked) R.string.npweb_bookmarked else R.string.npweb_bookmark), bookmark)
                 if (downloads > 0) Box {
-                    BrowserIcon(MaterialSymbols.Rounded.Download, stringResource(R.string.npmorphe_downloads_title)) { startActivity(DownloadedApksActivity.intent(this@InAppBrowserActivity)) }
+                    BrowserIcon(MaterialSymbols.Rounded.Download, stringResource(R.string.npmorphe_downloads_title), onClick = { startActivity(DownloadedApksActivity.intent(this@InAppBrowserActivity)) })
                     Badge(Modifier.align(Alignment.TopEnd)) { Text(downloads.toString()) }
                 }
                 BrowserIcon(MaterialSymbols.Rounded.More_vert, stringResource(R.string.npmorphe_browser_more_options), menu)
@@ -735,12 +744,12 @@ class InAppBrowserActivity : ComponentActivity() {
     ) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = { Text(if (selected.isEmpty()) stringResource(R.string.npweb_tabs) else stringResource(R.string.npweb_selected, selected.size)) },
-                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back)) { page = NpwebPage.BROWSER } },
+                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back), onClick = { page = NpwebPage.BROWSER }) },
                 actions = {
                     if (selected.isNotEmpty()) {
                         BrowserIcon(MaterialSymbols.Rounded.Share, stringResource(R.string.npweb_share), onShare)
                         BrowserIcon(MaterialSymbols.Rounded.Delete, stringResource(R.string.npweb_close_tab), onCloseSelected)
-                        BrowserIcon(MaterialSymbols.Rounded.Close, stringResource(R.string.cancel), onClear)
+                        BrowserIcon(MaterialSymbols.Rounded.Close, stringResource(android.R.string.cancel), onClear)
                     } else {
                         BrowserIcon(MaterialSymbols.Rounded.Delete, stringResource(R.string.npweb_close_all), onCloseAll)
                         BrowserIcon(MaterialSymbols.Rounded.Add, stringResource(R.string.npweb_new_tab), onNew)
@@ -761,7 +770,7 @@ class InAppBrowserActivity : ComponentActivity() {
                                 Text(tab.title.ifBlank { cleanBrowserAddress(tab.url).ifBlank { getString(R.string.npweb_new_tab) } }, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text(cleanBrowserAddress(tab.url), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
-                            BrowserIcon(MaterialSymbols.Rounded.Close, stringResource(R.string.npweb_close_tab)) { onClose(tab.id) }
+                            BrowserIcon(MaterialSymbols.Rounded.Close, stringResource(R.string.npweb_close_tab), onClick = { onClose(tab.id) })
                         }
                     }
                 }
@@ -780,7 +789,7 @@ class InAppBrowserActivity : ComponentActivity() {
         val visible = data.bookmarks.filter { it.parentFolderId == folderId }
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = { Text(folder?.title ?: stringResource(R.string.npweb_saved)) },
-                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back)) { if (folder != null) onFolder(folder.parentFolderId) else page = NpwebPage.HOME } },
+                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back), onClick = { if (folder != null) onFolder(folder.parentFolderId) else page = NpwebPage.HOME }) },
                 actions = {
                     if (selected.isNotEmpty()) {
                         Text(stringResource(R.string.npweb_selected, selected.size))
@@ -807,8 +816,8 @@ class InAppBrowserActivity : ComponentActivity() {
                                 Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 if (!item.isFolder) Text(item.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
-                            BrowserIcon(MaterialSymbols.Rounded.Edit, stringResource(R.string.rename)) { onEdit(item) }
-                            BrowserIcon(MaterialSymbols.Rounded.Delete, stringResource(R.string.npweb_delete)) { onDelete(item.id) }
+                            BrowserIcon(MaterialSymbols.Rounded.Edit, stringResource(R.string.rename), onClick = { onEdit(item) })
+                            BrowserIcon(MaterialSymbols.Rounded.Delete, stringResource(R.string.npweb_delete), onClick = { onDelete(item.id) })
                         }
                     }
                 }
@@ -827,7 +836,7 @@ class InAppBrowserActivity : ComponentActivity() {
         val byDate = filtered.groupBy { browserDateHeader(it.visitedAt) }
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = { Text(if (selected.isEmpty()) stringResource(R.string.npmorphe_browser_history_title) else stringResource(R.string.npweb_selected, selected.size)) },
-                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back)) { page = NpwebPage.BROWSER } },
+                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back), onClick = { page = NpwebPage.BROWSER }) },
                 actions = {
                     if (selected.isNotEmpty()) {
                         BrowserIcon(MaterialSymbols.Rounded.Share, stringResource(R.string.npweb_share), onShare)
@@ -862,7 +871,7 @@ class InAppBrowserActivity : ComponentActivity() {
     ) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = { Text(stringResource(R.string.npmorphe_browser_userscripts_title)) },
-                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back)) { page = NpwebPage.BROWSER } },
+                navigationIcon = { BrowserIcon(MaterialSymbols.Rounded.Arrow_back, stringResource(R.string.back), onClick = { page = NpwebPage.BROWSER }) },
                 actions = {
                     BrowserIcon(MaterialSymbols.Rounded.Download, stringResource(R.string.npmorphe_browser_import_script), onImport)
                     BrowserIcon(MaterialSymbols.Rounded.Add, stringResource(R.string.npweb_add_script), onAdd)
@@ -876,8 +885,8 @@ class InAppBrowserActivity : ComponentActivity() {
                                 Text(script.matches.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                             }
                             Switch(script.enabled, { onToggle(script.id, it) })
-                            BrowserIcon(MaterialSymbols.Rounded.Edit, stringResource(R.string.rename)) { onEdit(script) }
-                            BrowserIcon(MaterialSymbols.Rounded.Delete, stringResource(R.string.npweb_delete)) { onDelete(script.id) }
+                            BrowserIcon(MaterialSymbols.Rounded.Edit, stringResource(R.string.rename), onClick = { onEdit(script) })
+                            BrowserIcon(MaterialSymbols.Rounded.Delete, stringResource(R.string.npweb_delete), onClick = { onDelete(script.id) })
                         }
                     }
                 }
@@ -903,9 +912,9 @@ class InAppBrowserActivity : ComponentActivity() {
                         "REFRESH" -> MaterialSymbols.Rounded.Refresh
                         else -> MaterialSymbols.Rounded.Share
                     }
-                    BrowserIcon(symbol, key.lowercase().replaceFirstChar(Char::uppercase)) {
+                    BrowserIcon(symbol, key.lowercase().replaceFirstChar(Char::uppercase), onClick = {
                         onAction(when (key) { "BOOKMARK" -> "bookmark"; "DOWNLOADS" -> "downloads"; "REFRESH" -> "reload"; "SHARE" -> "share"; else -> "forward" })
-                    }
+                    })
                 }
             }
             MenuGroup(stringResource(R.string.npweb_section_tabs)) {
@@ -913,7 +922,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 MenuAction(MaterialSymbols.Rounded.Close, stringResource(R.string.npweb_close_tab)) { onAction("close") }
             }
             MenuGroup(stringResource(R.string.npweb_section_page)) {
-                MenuAction(if (bookmarked) MaterialSymbols.Rounded.Bookmark else MaterialSymbols.Rounded.Bookmark_border,
+                MenuAction(if (bookmarked) MaterialSymbols.Rounded.Bookmark else MaterialSymbols.Rounded.BookmarkBorder,
                     stringResource(if (bookmarked) R.string.npweb_bookmarked else R.string.npweb_bookmark)) { onAction("bookmark") }
                 ListItem(headlineContent = { Text(stringResource(R.string.npweb_desktop_site)) },
                     leadingContent = { Icon(MaterialSymbols.Rounded.Desktop_windows, null) },
@@ -1334,6 +1343,8 @@ class InAppBrowserActivity : ComponentActivity() {
         const val EXTRA_RESULT_PERMANENT = "npmorphe.browser.result_permanent"
         const val EXTRA_RETURN_ON_DOWNLOAD = "npmorphe.browser.return_on_download"
         const val NO_DOWNLOAD_MANAGER_ID = -1L
+        const val SESSION_PREFERENCES = "npmorphe_browser_session"
+        const val CLEAR_TABS_ON_RESUME = "clear_tabs_on_resume"
         private const val DOWNLOAD_PREFS = "npmorphe_downloaded_base_apks"
         private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private const val IOS_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -1492,4 +1503,3 @@ private fun browserDateHeader(timestamp: Long): String {
 
 private fun toggleBrowserSelection(items: Set<String>, id: String): Set<String> =
     if (id in items) items - id else items + id
-'@
