@@ -3,7 +3,6 @@
  */
 package app.morphe.manager.ui.screen.home
 
-import androidx.compose.material.icons.rounded.BookmarkBorder
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -649,7 +648,7 @@ class InAppBrowserActivity : ComponentActivity() {
                     if (editing) BrowserIcon(MaterialSymbols.Rounded.Close, stringResource(R.string.clear), clear, 40)
                     else BrowserIcon(if (loading) MaterialSymbols.Rounded.Close else MaterialSymbols.Rounded.Refresh, stringResource(R.string.npweb_reload), reload, 40)
                 }
-                BrowserIcon(if (bookmarked) MaterialSymbols.Rounded.Bookmark else MaterialSymbols.Rounded.BookmarkBorder,
+                BrowserIcon(MaterialSymbols.Rounded.Bookmark,
                     stringResource(if (bookmarked) R.string.npweb_bookmarked else R.string.npweb_bookmark), bookmark)
                 if (downloads > 0) Box {
                     BrowserIcon(MaterialSymbols.Rounded.Download, stringResource(R.string.npmorphe_downloads_title), onClick = { startActivity(DownloadedApksActivity.intent(this@InAppBrowserActivity)) })
@@ -923,7 +922,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 MenuAction(MaterialSymbols.Rounded.Close, stringResource(R.string.npweb_close_tab)) { onAction("close") }
             }
             MenuGroup(stringResource(R.string.npweb_section_page)) {
-                MenuAction(if (bookmarked) MaterialSymbols.Rounded.Bookmark else MaterialSymbols.Rounded.BookmarkBorder,
+                MenuAction(MaterialSymbols.Rounded.Bookmark,
                     stringResource(if (bookmarked) R.string.npweb_bookmarked else R.string.npweb_bookmark)) { onAction("bookmark") }
                 ListItem(headlineContent = { Text(stringResource(R.string.npweb_desktop_site)) },
                     leadingContent = { Icon(MaterialSymbols.Rounded.Desktop_windows, null) },
