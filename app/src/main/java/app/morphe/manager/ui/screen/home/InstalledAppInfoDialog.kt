@@ -629,6 +629,7 @@ fun DialogHostScope.InstalledAppInfoDialog(
                             }
                         },
                         onRollback = { installViewModel.rollback(rollbackPackageName) },
+                         onDeleteRollbackBackup = { scope.launch { rollbackBackupRepository.delete(rollbackPackageName) } },
                         onShowChangelog = onShowChangelog.takeIf { updateChangelog == null },
                         onOpenAppLinks = { page = InfoPage.AppLinks },
                         accentColor = infoAccentColor
@@ -1251,6 +1252,7 @@ private fun InfoSection(
     onRollbackBackupEnabledChange: (Boolean) -> Unit,
     onRollbackCleanupEnabledChange: (Boolean) -> Unit,
     onRollback: () -> Unit,
+    onDeleteRollbackBackup: () -> Unit,
     onShowChangelog: (() -> Unit)?,
     onOpenAppLinks: () -> Unit,
     accentColor: Color,
@@ -1375,6 +1377,11 @@ private fun InfoSection(
                             MaterialSymbols.Rounded.History,
                             stringResource(R.string.installer_rollback_restore),
                             onRollback
+                        ),
+                        InfoRowAction(
+                            MaterialSymbols.Rounded.Delete,
+                            stringResource(R.string.delete),
+                            onDeleteRollbackBackup
                         )
                     )
                 )

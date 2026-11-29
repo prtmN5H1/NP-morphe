@@ -50,7 +50,9 @@ data class BrowserBookmark(
     val id: String,
     val title: String,
     val url: String,
-    val pinned: Boolean = false
+    val pinned: Boolean = false,
+    val parentFolderId: String? = null,
+    val isFolder: Boolean = false
 )
 
 data class BrowserHistoryEntry(
@@ -104,19 +106,52 @@ class BrowserDataRepository(
 
     fun setAdBlockEnabled(enabled: Boolean) = mutate { it.copy(adBlockEnabled = enabled) }
 
-    fun addBookmark(title: String, url: String, pinned: Boolean = false) {
+    fun addBookmark(title: String, url: String, pinned: Boolean = false, parentFolderId: String? = null) {
         val normalized = validWebUrl(url) ?: return
         mutate { current ->
-            val bookmark = BrowserBookmark(UUID.randomUUID().toString(), title.ifBlank { Uri.parse(normalized).host.orEmpty() }, normalized, pinned)
+            val bookmark = BrowserBookmark(UUID.randomUUID().toString(), title.ifBlank { Uri.parse(normalized).host.orEmpty() }, normalized, pinned, parentFolderId)
             current.copy(bookmarks = (listOf(bookmark) + current.bookmarks.filterNot { it.url == normalized }).take(MAX_BOOKMARKS))
         }
     }
 
-    fun updateBookmark(bookmark: BrowserBookmark) = mutate { current ->
-        current.copy(bookmarks = current.bookmarks.map { if (it.id == bookmark.id) bookmark.copy(url = validWebUrl(bookmark.url) ?: it.url) else it })
+    fun addBookmarkFolder(name: String, parentFolderId: String? = null) {
+        val title = name.trim().takeIf(String::isNotBlank) ?: return
+        mutate { current ->
+            val folder = BrowserBookmark(UUID.randomUUID().toString(), title, "", parentFolderId = parentFolderId, isFolder = true)
+            current.copy(bookmarks = (current.bookmarks + folder).take(MAX_BOOKMARKS))
+        }
     }
 
-    fun deleteBookmark(id: String) = mutate { it.copy(bookmarks = it.bookmarks.filterNot { bookmark -> bookmark.id == id }) }
+    fun updateBookmark(bookmark: BrowserBookmark) = mutate { current ->
+        current.copy(bookmarks = current.bookmarks.map {
+            if (it.id != bookmark.id) it
+            else if (it.isFolder) bookmark.copy(url = "", isFolder = true)
+            else bookmark.copy(url = validWebUrl(bookmark.url) ?: it.url, isFolder = false)
+        })
+    }
+
+    fun moveBookmark(id: String, parentFolderId: String?) = mutate { current ->
+        val item = current.bookmarks.firstOrNull { it.id == id } ?: return@mutate current
+        val descendants = mutableSetOf<String>()
+        var changed = true
+        while (changed) {
+            changed = false
+            current.bookmarks.filter { it.isFolder && (it.parentFolderId == id || it.parentFolderId in descendants) }
+                .forEach { if (descendants.add(it.id)) changed = true }
+        }
+        if (parentFolderId == id || parentFolderId in descendants) current
+        else current.copy(bookmarks = current.bookmarks.map { if (it.id == id) item.copy(parentFolderId = parentFolderId) else it })
+    }
+
+    fun deleteBookmark(id: String) = mutate { current ->
+        val descendants = mutableSetOf(id)
+        var changed = true
+        while (changed) {
+            changed = false
+            current.bookmarks.filter { it.parentFolderId in descendants }.forEach { if (descendants.add(it.id)) changed = true }
+        }
+        current.copy(bookmarks = current.bookmarks.filterNot { it.id in descendants })
+    }
 
     fun recordVisit(url: String, title: String) {
         if (isDownloadTriggerUrl(url)) return
@@ -221,7 +256,7 @@ class BrowserDataRepository(
         put("searchEngine", snapshot.searchEngine.name)
         put("customSearchUrl", snapshot.customSearchUrl)
         put("adBlockEnabled", snapshot.adBlockEnabled)
-        put("bookmarks", JSONArray().apply { snapshot.bookmarks.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("pinned", it.pinned)) } })
+        put("bookmarks", JSONArray().apply { snapshot.bookmarks.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("pinned", it.pinned).put("parentFolderId", it.parentFolderId).put("isFolder", it.isFolder)) } })
         put("history", JSONArray().apply { snapshot.history.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("visitedAt", it.visitedAt)) } })
         put("userScripts", JSONArray().apply { snapshot.userScripts.forEach { script ->
             put(JSONObject().put("id", script.id).put("name", script.name).put("source", script.source)
@@ -235,8 +270,12 @@ class BrowserDataRepository(
         customSearchUrl = json.optString("customSearchUrl"),
         adBlockEnabled = json.optBoolean("adBlockEnabled", true),
         bookmarks = json.optJSONArray("bookmarks").objects().mapNotNull { obj ->
-            val url = validWebUrl(obj.optString("url")) ?: return@mapNotNull null
-            BrowserBookmark(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title"), url, obj.optBoolean("pinned"))
+            val isFolder = obj.optBoolean("isFolder", false)
+            val url = if (isFolder) "" else validWebUrl(obj.optString("url")) ?: return@mapNotNull null
+            BrowserBookmark(
+                obj.optString("id", UUID.randomUUID().toString()), obj.optString("title"), url,
+                obj.optBoolean("pinned"), obj.optString("parentFolderId").takeIf(String::isNotBlank), isFolder
+            )
         }.take(MAX_BOOKMARKS),
         history = json.optJSONArray("history").objects().mapNotNull { obj ->
             val url = validWebUrl(obj.optString("url")) ?: return@mapNotNull null

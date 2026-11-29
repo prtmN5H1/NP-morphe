@@ -13,8 +13,16 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morphe.manager.R
 import app.morphe.manager.domain.links.AppLinksManager
@@ -29,6 +38,7 @@ import app.morphe.manager.domain.links.AppLinksStatus
 import app.morphe.manager.domain.manager.PreferencesManager
 import app.morphe.manager.patcher.patch.installerTypeFor
 import app.morphe.manager.ui.screen.home.AppLinksDialog
+import app.morphe.manager.ui.screen.home.InAppBrowserActivity
 import app.morphe.manager.ui.screen.patcher.*
 import app.morphe.manager.ui.screen.settings.system.InstallerFlowDialogs
 import app.morphe.manager.ui.screen.shared.*
@@ -408,6 +418,31 @@ private fun PatcherScreenContent(
             .statusBarsPadding()
     ) {
         val useExpertMode by prefs.useExpertMode.getAsState()
+        val rollbackBackupsEnabled by prefs.rollbackBackupsEnabled.getAsState()
+
+        TextButton(onClick = {
+            context.startActivity(InAppBrowserActivity.intent(context, "", null, null, null, true))
+        }) {
+            Text(stringResource(R.string.npmorphe_browser_open_short))
+        }
+        if (showSuccessScreen && shownInstallState is InstallViewModel.InstallState.Ready) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.npmorphe_patcher_backup_before_install),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = rollbackBackupsEnabled,
+                        onCheckedChange = { enabled -> scope.launch { prefs.rollbackBackupsEnabled.update(enabled) } }
+                    )
+                }
+            }
+        }
 
         AnimatedContent(
             targetState = if (showSuccessScreen) PatcherState.of(patcherSucceeded) else PatcherState.IN_PROGRESS,

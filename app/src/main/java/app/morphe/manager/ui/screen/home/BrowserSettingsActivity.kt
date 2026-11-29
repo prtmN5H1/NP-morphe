@@ -5,11 +5,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -132,6 +136,12 @@ private fun BrowserSettingsScreen(
     val autoDeleteMode by preferences.downloadAutoDeleteMode.getAsState()
     var showAutoDeleteOptions by remember { mutableStateOf(false) }
     var selectionDialog by remember { mutableStateOf<String?>(null) }
+    var showClearDataDialog by remember { mutableStateOf(false) }
+    var clearHistoryData by remember { mutableStateOf(true) }
+    var clearCookiesData by remember { mutableStateOf(true) }
+    var clearCacheData by remember { mutableStateOf(true) }
+    var clearWebStorageData by remember { mutableStateOf(true) }
+    var clearOpenTabsData by remember { mutableStateOf(false) }
     val toolbarPosition by preferences.browserToolbarPosition.getAsState()
     val autoHideToolbar by preferences.browserAutoHideToolbar.getAsState()
     val pullToRefresh by preferences.browserPullToRefresh.getAsState()
@@ -149,10 +159,17 @@ private fun BrowserSettingsScreen(
     var bookmarkTitle by remember { mutableStateOf("") }
     var bookmarkUrl by remember { mutableStateOf("") }
     var bookmarkPinned by remember { mutableStateOf(false) }
+    var bookmarkFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var bookmarkParentFolderId by remember { mutableStateOf<String?>(null) }
+    var bookmarkFolderPickerOpen by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf<String?>(null) }
+    var bookmarkToMove by remember { mutableStateOf<BrowserBookmark?>(null) }
+    var selectedBookmarkIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scriptText by remember { mutableStateOf<String?>(null) }
     var editingScriptId by remember { mutableStateOf<String?>(null) }
     var scriptUrl by remember { mutableStateOf<String?>(null) }
     var historyQuery by remember { mutableStateOf("") }
+    var selectedHistoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scriptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) runCatching {
             context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
@@ -173,6 +190,23 @@ private fun BrowserSettingsScreen(
     val history = snapshot.history.filter {
         historyQuery.isBlank() || it.title.contains(historyQuery, true) || it.url.contains(historyQuery, true)
     }
+    val historyGroups = remember(history) {
+        val today = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        history.groupBy { entry ->
+            when {
+                entry.visitedAt >= today -> context.getString(R.string.npmorphe_browser_today)
+                entry.visitedAt >= today - 86_400_000L -> context.getString(R.string.npmorphe_browser_yesterday)
+                else -> java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(entry.visitedAt))
+            }
+        }
+    }
+    val visibleBookmarks = snapshot.bookmarks.filter { it.parentFolderId == bookmarkFolderId }
+    val currentBookmarkFolder = snapshot.bookmarks.firstOrNull { it.id == bookmarkFolderId && it.isFolder }
     Scaffold(
         topBar = { TopAppBar(title = { Text(stringResource(pageTitle)) }, navigationIcon = {
             TextButton(onClick = onBack) { Text("‹") }
@@ -196,6 +230,7 @@ private fun BrowserSettingsScreen(
                             stringResource(R.string.npmorphe_browser_startup_page),
                             stringResource(when (startupPage) {
                                 "LAST_VISITED" -> R.string.npmorphe_browser_startup_last
+                                "BLANK" -> R.string.npmorphe_browser_startup_blank
                                 "CUSTOM" -> R.string.npmorphe_browser_startup_custom
                                 else -> R.string.npmorphe_browser_startup_apk
                             })
@@ -278,28 +313,69 @@ private fun BrowserSettingsScreen(
                             }
                             Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        OutlinedButton(onClick = { showClearDataDialog = true }) {
+                            Text(stringResource(R.string.npmorphe_browser_clear_browsing_data))
+                        }
                     }
                 }
             }
             if (page == BrowserSettingsActivity.PAGE_BOOKMARKS) item {
                 SectionTitle(stringResource(R.string.npmorphe_browser_bookmarks)) {
-                    OutlinedButton(onClick = {
-                        bookmarkTitle = ""
-                        bookmarkUrl = startUrl
-                        bookmarkPinned = false
-                        editingBookmark = BrowserBookmark("", "", "")
-                    }) { Text(stringResource(R.string.npmorphe_browser_bookmark_current)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = {
+                            bookmarkTitle = ""
+                            bookmarkUrl = startUrl
+                            bookmarkPinned = false
+                            bookmarkParentFolderId = bookmarkFolderId
+                            editingBookmark = BrowserBookmark("", "", "", parentFolderId = bookmarkFolderId)
+                        }) { Text(stringResource(R.string.npmorphe_browser_bookmark_current)) }
+                        OutlinedButton(onClick = { newFolderName = "" }) { Text(stringResource(R.string.npmorphe_browser_new_folder)) }
+                    }
                 }
             }
-            if (page == BrowserSettingsActivity.PAGE_BOOKMARKS && snapshot.bookmarks.isEmpty()) item { Text(stringResource(R.string.npmorphe_browser_no_bookmarks), style = MaterialTheme.typography.bodyMedium) }
-            if (page == BrowserSettingsActivity.PAGE_BOOKMARKS) items(snapshot.bookmarks, key = { it.id }) { bookmark ->
+            if (page == BrowserSettingsActivity.PAGE_BOOKMARKS && selectedBookmarkIds.isNotEmpty()) item(key = "bookmark_selection_actions") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.npmorphe_browser_history_selected, selectedBookmarkIds.size), modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val urls = visibleBookmarks.filter { it.id in selectedBookmarkIds && !it.isFolder }.joinToString("\n") { it.url }
+                        if (urls.isNotBlank()) context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, urls) }, null))
+                    }) { Text(stringResource(R.string.share)) }
+                    TextButton(onClick = {
+                        selectedBookmarkIds.forEach(repository::deleteBookmark)
+                        selectedBookmarkIds = emptySet()
+                    }) { Text(stringResource(R.string.delete)) }
+                }
+            }
+            if (page == BrowserSettingsActivity.PAGE_BOOKMARKS && currentBookmarkFolder != null) item(key = "bookmark_breadcrumb") {
+                TextButton(onClick = { bookmarkFolderId = currentBookmarkFolder.parentFolderId }) {
+                    Text("‹ ${currentBookmarkFolder.title}")
+                }
+            }
+            if (page == BrowserSettingsActivity.PAGE_BOOKMARKS && visibleBookmarks.isEmpty()) item { Text(stringResource(R.string.npmorphe_browser_no_bookmarks), style = MaterialTheme.typography.bodyMedium) }
+            if (page == BrowserSettingsActivity.PAGE_BOOKMARKS) items(visibleBookmarks, key = { it.id }, contentType = { if (it.isFolder) "bookmark_folder" else "bookmark" }) { bookmark ->
                 SettingsCard {
-                    Text(bookmark.title, fontWeight = FontWeight.SemiBold)
-                    Text(bookmark.url, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { openUrl(context, bookmark.url) }) { Text(stringResource(R.string.open)) }
-                        TextButton(onClick = { bookmarkTitle = bookmark.title; bookmarkUrl = bookmark.url; bookmarkPinned = bookmark.pinned; editingBookmark = bookmark }) { Text(stringResource(R.string.npmorphe_settings_edit_url)) }
-                        TextButton(onClick = { repository.updateBookmark(bookmark.copy(pinned = !bookmark.pinned)) }) {
+                    val selected = bookmark.id in selectedBookmarkIds
+                    Column(Modifier.fillMaxWidth().combinedClickable(
+                        onClick = {
+                            if (selectedBookmarkIds.isNotEmpty()) {
+                                selectedBookmarkIds = if (selected) selectedBookmarkIds - bookmark.id else selectedBookmarkIds + bookmark.id
+                            } else if (bookmark.isFolder) bookmarkFolderId = bookmark.id else openUrl(context, bookmark.url)
+                        },
+                        onLongClick = { selectedBookmarkIds = if (selected) selectedBookmarkIds - bookmark.id else selectedBookmarkIds + bookmark.id }
+                    )) {
+                        Text(bookmark.title, fontWeight = FontWeight.SemiBold)
+                        if (!bookmark.isFolder) Text(bookmark.url, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    }
+                    if (selectedBookmarkIds.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            bookmarkTitle = bookmark.title
+                            bookmarkUrl = bookmark.url
+                            bookmarkPinned = bookmark.pinned
+                            bookmarkParentFolderId = bookmark.parentFolderId
+                            editingBookmark = bookmark
+                        }) { Text(stringResource(R.string.npmorphe_settings_edit_url)) }
+                        TextButton(onClick = { bookmarkToMove = bookmark }) { Text(stringResource(R.string.npmorphe_browser_move)) }
+                        if (!bookmark.isFolder) TextButton(onClick = { repository.updateBookmark(bookmark.copy(pinned = !bookmark.pinned)) }) {
                             Text(if (bookmark.pinned) stringResource(R.string.npmorphe_browser_unpin_bookmark) else stringResource(R.string.npmorphe_browser_pin_bookmark))
                         }
                         TextButton(onClick = { repository.deleteBookmark(bookmark.id) }) { Text(stringResource(R.string.delete)) }
@@ -308,18 +384,40 @@ private fun BrowserSettingsScreen(
             }
             if (page == BrowserSettingsActivity.PAGE_HISTORY) item {
                 SectionTitle(stringResource(R.string.npmorphe_browser_history)) {
-                    TextButton(onClick = repository::clearHistory) { Text(stringResource(R.string.npmorphe_browser_clear_history)) }
+                    TextButton(onClick = { repository.clearHistory(); selectedHistoryIds = emptySet() }) { Text(stringResource(R.string.npmorphe_browser_clear_history)) }
                 }
                 OutlinedTextField(value = historyQuery, onValueChange = { historyQuery = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.npmorphe_browser_history_search)) }, singleLine = true)
             }
+            if (page == BrowserSettingsActivity.PAGE_HISTORY && selectedHistoryIds.isNotEmpty()) item(key = "history_selection_actions") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.npmorphe_browser_history_selected, selectedHistoryIds.size), modifier = Modifier.weight(1f))
+                    TextButton(onClick = { history.firstOrNull { it.id in selectedHistoryIds }?.let { openUrl(context, it.url) } }) { Text(stringResource(R.string.open)) }
+                    TextButton(onClick = {
+                        val text = history.filter { it.id in selectedHistoryIds }.joinToString("\n") { it.url }
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, null))
+                    }) { Text(stringResource(R.string.share)) }
+                    TextButton(onClick = { selectedHistoryIds.forEach(repository::deleteHistoryEntry); selectedHistoryIds = emptySet() }) { Text(stringResource(R.string.delete)) }
+                }
+            }
             if (page == BrowserSettingsActivity.PAGE_HISTORY && history.isEmpty()) item { Text(stringResource(R.string.npmorphe_browser_no_history), style = MaterialTheme.typography.bodyMedium) }
-            if (page == BrowserSettingsActivity.PAGE_HISTORY) items(history, key = { it.id }) { entry ->
-                SettingsCard {
-                    Text(entry.title, fontWeight = FontWeight.SemiBold)
-                    Text(entry.url, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                    Row {
-                        TextButton(onClick = { openUrl(context, entry.url) }) { Text(stringResource(R.string.open)) }
-                        TextButton(onClick = { repository.deleteHistoryEntry(entry.id) }) { Text(stringResource(R.string.delete)) }
+            if (page == BrowserSettingsActivity.PAGE_HISTORY) historyGroups.forEach { (date, entries) ->
+                item(key = "history_date_$date") {
+                    Text(date, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                }
+                items(entries, key = { it.id }, contentType = { "history" }) { entry ->
+                    val selected = entry.id in selectedHistoryIds
+                    SettingsCard {
+                        Column(Modifier.fillMaxWidth().combinedClickable(
+                            onClick = {
+                                if (selectedHistoryIds.isEmpty()) openUrl(context, entry.url)
+                                else selectedHistoryIds = if (selected) selectedHistoryIds - entry.id else selectedHistoryIds + entry.id
+                            },
+                            onLongClick = { selectedHistoryIds = if (selected) selectedHistoryIds - entry.id else selectedHistoryIds + entry.id }
+                        )) {
+                            Text(entry.title, fontWeight = FontWeight.SemiBold)
+                            Text(entry.url, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            Text(java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(entry.visitedAt)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -364,6 +462,7 @@ private fun BrowserSettingsScreen(
             "startup" -> listOf(
                 "LAST_VISITED" to context.getString(R.string.npmorphe_browser_startup_last),
                 "DEFAULT_APK" to context.getString(R.string.npmorphe_browser_startup_apk),
+                "BLANK" to context.getString(R.string.npmorphe_browser_startup_blank),
                 "CUSTOM" to context.getString(R.string.npmorphe_browser_startup_custom)
             )
             "agent" -> listOf(
@@ -418,17 +517,64 @@ private fun BrowserSettingsScreen(
     }
     if (editingBookmark != null) BookmarkEditor(
         title = bookmarkTitle, url = bookmarkUrl, pinned = bookmarkPinned,
+        isFolder = editingBookmark?.isFolder == true,
+        parentFolderLabel = snapshot.bookmarks.firstOrNull { it.id == bookmarkParentFolderId }?.title
+            ?: stringResource(R.string.npmorphe_browser_folder_root),
         onTitleChange = { bookmarkTitle = it }, onUrlChange = { bookmarkUrl = it }, onPinnedChange = { bookmarkPinned = it },
+        onChooseFolder = { bookmarkFolderPickerOpen = true },
         onDismiss = { editingBookmark = null },
         onSave = {
-            if (bookmarkUrl.startsWith("http://") || bookmarkUrl.startsWith("https://")) {
+            if (editingBookmark?.isFolder == true || bookmarkUrl.startsWith("http://") || bookmarkUrl.startsWith("https://")) {
                             editingBookmark?.takeIf { it.id.isNotBlank() }?.let { existing ->
-                                repository.updateBookmark(existing.copy(title = bookmarkTitle, url = bookmarkUrl, pinned = bookmarkPinned))
-                            } ?: repository.addBookmark(bookmarkTitle, bookmarkUrl, bookmarkPinned)
+                                repository.updateBookmark(existing.copy(title = bookmarkTitle, url = bookmarkUrl, pinned = bookmarkPinned, parentFolderId = bookmarkParentFolderId))
+                            } ?: repository.addBookmark(bookmarkTitle, bookmarkUrl, bookmarkPinned, bookmarkParentFolderId)
                 editingBookmark = null
             }
         }
     )
+    if (bookmarkFolderPickerOpen) AlertDialog(
+        onDismissRequest = { bookmarkFolderPickerOpen = false },
+        title = { Text(stringResource(R.string.npmorphe_browser_move_to_folder)) },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp)) {
+                TextButton(onClick = { bookmarkParentFolderId = null; bookmarkFolderPickerOpen = false }) {
+                    Text(stringResource(R.string.npmorphe_browser_folder_root))
+                }
+                snapshot.bookmarks.filter { it.isFolder && it.id != editingBookmark?.id }.forEach { folder ->
+                    TextButton(onClick = { bookmarkParentFolderId = folder.id; bookmarkFolderPickerOpen = false }) {
+                        Text(folder.title)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { bookmarkFolderPickerOpen = false }) { Text(stringResource(R.string.close)) } }
+    )
+    if (newFolderName != null) InputDialog(
+        title = stringResource(R.string.npmorphe_browser_new_folder),
+        initial = newFolderName.orEmpty(),
+        label = stringResource(R.string.npmorphe_browser_bookmark_title),
+        onDismiss = { newFolderName = null },
+        onSave = { name -> repository.addBookmarkFolder(name, bookmarkFolderId); newFolderName = null }
+    )
+    bookmarkToMove?.let { moving ->
+        AlertDialog(
+            onDismissRequest = { bookmarkToMove = null },
+            title = { Text(stringResource(R.string.npmorphe_browser_move_to_folder)) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp)) {
+                    TextButton(onClick = { repository.moveBookmark(moving.id, null); bookmarkToMove = null }) {
+                        Text(stringResource(R.string.npmorphe_browser_folder_root))
+                    }
+                    snapshot.bookmarks.filter { it.isFolder && it.id != moving.id }.forEach { folder ->
+                        TextButton(onClick = { repository.moveBookmark(moving.id, folder.id); bookmarkToMove = null }) {
+                            Text(folder.title)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { bookmarkToMove = null }) { Text(stringResource(R.string.close)) } }
+        )
+    }
     if (scriptText != null) InputDialog(
         title = stringResource(R.string.npmorphe_browser_add_script),
         initial = scriptText.orEmpty(),
@@ -472,6 +618,34 @@ private fun BrowserSettingsScreen(
             }
         },
         confirmButton = { TextButton(onClick = { showAutoDeleteOptions = false }) { Text(stringResource(R.string.close)) } }
+    )
+    if (showClearDataDialog) AlertDialog(
+        onDismissRequest = { showClearDataDialog = false },
+        title = { Text(stringResource(R.string.npmorphe_browser_clear_browsing_data)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                BrowserCheckRow(stringResource(R.string.npmorphe_browser_clear_history_data), clearHistoryData) { clearHistoryData = it }
+                BrowserCheckRow(stringResource(R.string.npmorphe_browser_clear_cookies), clearCookiesData) { clearCookiesData = it }
+                BrowserCheckRow(stringResource(R.string.npmorphe_browser_clear_cache), clearCacheData) { clearCacheData = it }
+                BrowserCheckRow(stringResource(R.string.npmorphe_browser_clear_storage), clearWebStorageData) { clearWebStorageData = it }
+                BrowserCheckRow(stringResource(R.string.npmorphe_browser_clear_tabs), clearOpenTabsData) { clearOpenTabsData = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (clearHistoryData) repository.clearHistory()
+                if (clearCookiesData) {
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                }
+                if (clearCacheData) runCatching { WebView(context).apply { clearCache(true); clearFormData(); destroy() } }
+                if (clearWebStorageData) WebStorage.getInstance().deleteAllData()
+                if (clearOpenTabsData) context.getSharedPreferences(InAppBrowserActivity.SESSION_PREFERENCES, android.content.Context.MODE_PRIVATE)
+                    .edit().putBoolean(InAppBrowserActivity.CLEAR_TABS_ON_RESUME, true).apply()
+                showClearDataDialog = false
+            }) { Text(stringResource(R.string.clear)) }
+        },
+        dismissButton = { TextButton(onClick = { showClearDataDialog = false }) { Text(stringResource(R.string.close)) } }
     )
 }
 
@@ -526,6 +700,14 @@ private fun BrowserSwitchRow(label: String, checked: Boolean, onCheckedChange: (
 }
 
 @Composable
+private fun BrowserCheckRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
 private fun SectionTitle(title: String, action: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Text(title, style = MaterialTheme.typography.titleLarge)
@@ -566,9 +748,12 @@ private fun BookmarkEditor(
     title: String,
     url: String,
     pinned: Boolean,
+    isFolder: Boolean,
+    parentFolderLabel: String,
     onTitleChange: (String) -> Unit,
     onUrlChange: (String) -> Unit,
     onPinnedChange: (Boolean) -> Unit,
+    onChooseFolder: () -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -578,10 +763,13 @@ private fun BookmarkEditor(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(title, onTitleChange, label = { Text(stringResource(R.string.npmorphe_browser_bookmark_title)) }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(url, onUrlChange, label = { Text(stringResource(R.string.npmorphe_browser_bookmark_url)) }, modifier = Modifier.fillMaxWidth())
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.npmorphe_browser_pin_bookmark), Modifier.weight(1f))
-                    Switch(checked = pinned, onCheckedChange = onPinnedChange)
+                TextButton(onClick = onChooseFolder) { Text("${stringResource(R.string.npmorphe_browser_move_to_folder)}: $parentFolderLabel") }
+                if (!isFolder) {
+                    OutlinedTextField(url, onUrlChange, label = { Text(stringResource(R.string.npmorphe_browser_bookmark_url)) }, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.npmorphe_browser_pin_bookmark), Modifier.weight(1f))
+                        Switch(checked = pinned, onCheckedChange = onPinnedChange)
+                    }
                 }
             }
         },

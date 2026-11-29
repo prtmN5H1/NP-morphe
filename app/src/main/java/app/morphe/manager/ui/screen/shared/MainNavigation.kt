@@ -106,6 +106,9 @@ fun MainPagerScaffold(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
+                // Keep the three top-level pages composed so switching between large lists does
+                // not dispose and rebuild their scroll/layout trees.
+                beyondBoundsPageCount = MainPage.entries.size - 1,
                 userScrollEnabled = swipeEnabled && !navigationCovered(),
                 key = { index -> MainPage.entries[index] }
             ) { index ->

@@ -7,6 +7,7 @@ package app.morphe.manager.ui.screen.home
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -103,6 +104,7 @@ class InAppBrowserActivity : ComponentActivity() {
     private var bottomDownloadStatus: TextView? = null
     private var toolbarDownloadStatus: TextView? = null
     private var tabCounter: TextView? = null
+    private var bookmarkButton: TextView? = null
     private var refreshIndicator: ProgressBar? = null
     private var reloadButton: View? = null
     private var downloadCard: LinearLayout? = null
@@ -123,6 +125,12 @@ class InAppBrowserActivity : ComponentActivity() {
     private var returnOnDownload = false
     private var downloadObserverJob: Job? = null
     private lateinit var mobileUserAgent: String
+    private var browserSurfaceColor = DARK_BACKGROUND
+    private var browserToolbarColor = DARK_TOOLBAR
+    private var browserPillColor = DARK_PILL
+    private var browserTextColor = Color.WHITE
+    private var browserMutedTextColor = Color.LTGRAY
+    private var browserAccentColor = 0xFFD0BCFF.toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,6 +161,7 @@ class InAppBrowserActivity : ComponentActivity() {
             pullToRefreshEnabled = preferences.browserPullToRefresh.get()
             userAgentMode = preferences.browserUserAgentMode.get()
             customUserAgent = preferences.browserCustomUserAgent.get()
+            loadBrowserPalette()
             defaultDesktopMode = preferences.browserDesktopModeDefault.get()
             desktopMode = defaultDesktopMode || userAgentMode == "DESKTOP"
             val packageId = targetPackageName
@@ -169,6 +178,7 @@ class InAppBrowserActivity : ComponentActivity() {
             val startUrl = when (preferences.browserStartupPage.get()) {
                 "LAST_VISITED" -> browserData.lastVisitedUrl()?.takeIf(::isHttpAddress)
                     ?: savedDefault ?: suppliedUrl ?: builtIn
+                "BLANK" -> "about:blank"
                 "CUSTOM" -> preferences.browserCustomHomepage.get().takeIf(::isHttpAddress)
                     ?.let(::normalizeApkBrowserAddress) ?: savedDefault ?: suppliedUrl ?: builtIn
                 else -> savedDefault ?: suppliedUrl ?: builtIn
@@ -220,6 +230,7 @@ class InAppBrowserActivity : ComponentActivity() {
         super.onResume()
         if (browserWebView == null || isFinishing || isDestroyed) return
         lifecycleScope.launch {
+            loadBrowserPalette()
             val nextStartupPage = preferences.browserStartupPage.get()
             val packageId = targetPackageName
             val appDefault = packageId?.let { findAppDefaultUrl(preferences.apkBrowserAppDefaultUrls.get(), it) }
@@ -232,8 +243,14 @@ class InAppBrowserActivity : ComponentActivity() {
             val builtInUrl = normalizeApkBrowserAddress(expandApkBrowserTemplate(APK_BROWSER_DEFAULT_URL, appName, packageId, requestedVersion))
             configuredStartupUrl = when (nextStartupPage) {
                 "LAST_VISITED" -> browserData.lastVisitedUrl()?.takeIf(::isHttpAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
+                "BLANK" -> "about:blank"
                 "CUSTOM" -> preferences.browserCustomHomepage.get().takeIf(::isHttpAddress)?.let(::normalizeApkBrowserAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
                 else -> savedDefault ?: suppliedUrl ?: builtInUrl
+            }
+            val sessionPrefs = getSharedPreferences(SESSION_PREFERENCES, Context.MODE_PRIVATE)
+            if (sessionPrefs.getBoolean(CLEAR_TABS_ON_RESUME, false)) {
+                sessionPrefs.edit().remove(CLEAR_TABS_ON_RESUME).apply()
+                closeAllTabs()
             }
             val nextToolbarPosition = preferences.browserToolbarPosition.get()
             quickActions = preferences.browserQuickActions.get()
@@ -273,7 +290,7 @@ class InAppBrowserActivity : ComponentActivity() {
     private fun createBrowserLayout(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(DARK_BACKGROUND)
+            setBackgroundColor(browserSurfaceColor)
         }
         browserRoot = root
         val statusInset = View(this)
@@ -282,10 +299,13 @@ class InAppBrowserActivity : ComponentActivity() {
         val toolbar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
+            setBackgroundColor(browserToolbarColor)
         }
-        toolbar.addView(iconButton(MaterialSymbols.Rounded.Close, getString(R.string.close), dp(48)) { requestClose() })
+        toolbar.addView(iconButton(MaterialSymbols.Rounded.Arrow_back, getString(R.string.back), dp(48)) {
+            if (browserWebView?.canGoBack() == true) browserWebView?.goBack() else finish()
+        })
         val addressBox = FrameLayout(this).apply {
-            background = roundedBackground(DARK_PILL, dp(24))
+            background = roundedBackground(browserPillColor, dp(24))
             minimumHeight = dp(44)
             isClickable = true
             isFocusable = true
@@ -295,7 +315,7 @@ class InAppBrowserActivity : ComponentActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(browserTextColor)
             setPadding(dp(14), 0, dp(54), 0)
             text = cleanAddress(currentUrl)
             setOnClickListener { beginAddressEdit() }
@@ -307,6 +327,17 @@ class InAppBrowserActivity : ComponentActivity() {
         toolbar.addView(addressBox, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
             setMargins(dp(4), 0, dp(4), 0)
         })
+        bookmarkButton = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 21f
+            setTextColor(browserTextColor)
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            contentDescription = getString(R.string.npmorphe_browser_bookmarks_title)
+            setOnClickListener { toggleCurrentBookmark() }
+        }
+        toolbar.addView(bookmarkButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        updateBookmarkButton()
         toolbarDownloadStatus = TextView(this).apply {
             textSize = 13f
             gravity = Gravity.CENTER
@@ -324,8 +355,8 @@ class InAppBrowserActivity : ComponentActivity() {
             text = "1"
             gravity = Gravity.CENTER
             textSize = 14f
-            setTextColor(Color.WHITE)
-            background = roundedBackground(DARK_PILL, dp(10))
+            setTextColor(browserTextColor)
+            background = roundedBackground(browserPillColor, dp(10))
             contentDescription = getString(R.string.npmorphe_browser_tabs)
             setOnClickListener(::showTabsMenu)
         }
@@ -619,6 +650,7 @@ class InAppBrowserActivity : ComponentActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         val shortcuts = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        shortcuts.background = roundedBackground(browserPillColor, dp(16))
         fun addShortcut(symbol: String, label: String, action: () -> Unit) {
             shortcuts.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -630,7 +662,7 @@ class InAppBrowserActivity : ComponentActivity() {
                     text = label
                     textSize = 9f
                     gravity = Gravity.CENTER
-                    setTextColor(Color.LTGRAY)
+                    setTextColor(browserMutedTextColor)
                     maxLines = 1
                 }, LinearLayout.LayoutParams(-1, dp(16)))
             }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -678,7 +710,8 @@ class InAppBrowserActivity : ComponentActivity() {
             Triple("⋮", getString(R.string.npmorphe_browser_settings_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl)) }
         )
         val menuItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        items.forEachIndexed { index, (symbol, label, action) ->
+        val visibleMenuItems = items + Triple("▣", getString(R.string.npmorphe_browser_save_page), ::saveCurrentPage)
+        visibleMenuItems.forEachIndexed { index, (symbol, label, action) ->
             if (index == 1 || index == 4 || index == 6) menuItems.addView(View(this).apply { setBackgroundColor(Color.DKGRAY) }, LinearLayout.LayoutParams(-1, dp(1)))
             val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -697,11 +730,23 @@ class InAppBrowserActivity : ComponentActivity() {
         }
         content.addView(android.widget.ScrollView(this).apply { addView(menuItems) }, LinearLayout.LayoutParams(-1, dp(360)))
         popup = android.widget.PopupWindow(content, dp(304), -2, true).apply {
-            setBackgroundDrawable(roundedBackground(DARK_TOOLBAR, dp(14)))
+            setBackgroundDrawable(roundedBackground(browserToolbarColor, dp(18)))
             elevation = dp(12).toFloat()
             isOutsideTouchable = true
         }
-        popup.showAsDropDown(anchor, -dp(260), 0)
+        if (toolbarPosition == "BOTTOM") {
+            content.measure(
+                View.MeasureSpec.makeMeasureSpec(dp(304), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val position = IntArray(2)
+            anchor.getLocationOnScreen(position)
+            val x = (position[0] + anchor.width - dp(304)).coerceAtLeast(0)
+            val y = (position[1] - content.measuredHeight - dp(8)).coerceAtLeast(0)
+            popup.showAtLocation(anchor, Gravity.TOP or Gravity.START, x, y)
+        } else {
+            popup.showAsDropDown(anchor, -dp(260), 0)
+        }
     }
 
     private fun showTabsMenu(anchor: View) {
@@ -740,7 +785,13 @@ class InAppBrowserActivity : ComponentActivity() {
             rows.removeAllViews()
             selectionActions.removeAllViews()
             selectionActions.visibility = if (multiSelect) View.VISIBLE else View.GONE
+            topActions.visibility = if (multiSelect) View.GONE else View.VISIBLE
             if (multiSelect) {
+                selectionActions.addView(TextView(this@InAppBrowserActivity).apply {
+                    text = getString(R.string.npmorphe_browser_tabs_selected_count, selectedIndexes.size)
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                }, LinearLayout.LayoutParams(0, dp(48), 1f))
                 selectionActions.addView(actionChip("↗", getString(R.string.npmorphe_browser_tab_share_selected)) {
                     val urls = selectedIndexes.mapNotNull { browserTabs.getOrNull(it)?.url }.distinct()
                     dialog.dismiss()
@@ -758,7 +809,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 val row = LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     background = roundedBackground(
-                        if (index == browserTabs.indexOf(browserWebView)) Color.rgb(54, 66, 82) else DARK_TOOLBAR,
+                        if (index == browserTabs.indexOf(browserWebView)) browserAccentColor else browserToolbarColor,
                         dp(16)
                     )
                     setPadding(dp(6), dp(2), dp(4), dp(2))
@@ -775,14 +826,14 @@ class InAppBrowserActivity : ComponentActivity() {
                     gravity = Gravity.CENTER_VERTICAL
                     addView(TextView(this@InAppBrowserActivity).apply {
                         text = tab.title?.takeIf(String::isNotBlank) ?: cleanAddress(url)
-                        setTextColor(Color.WHITE)
+                        setTextColor(browserTextColor)
                         textSize = 14f
                         maxLines = 1
                         ellipsize = android.text.TextUtils.TruncateAt.END
                     })
                     addView(TextView(this@InAppBrowserActivity).apply {
                         text = cleanAddress(url)
-                        setTextColor(Color.LTGRAY)
+                        setTextColor(browserMutedTextColor)
                         textSize = 11f
                         maxLines = 1
                         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -817,6 +868,7 @@ class InAppBrowserActivity : ComponentActivity() {
             .setView(content)
             .create()
         dialog.show()
+        dialog.window?.setBackgroundDrawable(roundedBackground(browserToolbarColor, dp(24)))
     }
 
     private fun closeTab(index: Int) {
@@ -880,6 +932,7 @@ class InAppBrowserActivity : ComponentActivity() {
         browserWebView = browserTabs[index]
         currentUrl = browserWebView?.url.orEmpty().ifBlank { currentUrl }
         addressLabel?.text = cleanAddress(currentUrl, browserWebView?.title)
+        updateBookmarkButton()
         pageLoading = false
         progressBar?.visibility = View.GONE
         updateNavigationButtons()
@@ -905,6 +958,43 @@ class InAppBrowserActivity : ComponentActivity() {
         desktopMode -> DESKTOP_USER_AGENT
         userAgentMode == "CUSTOM" && customUserAgent.isNotBlank() -> customUserAgent
         else -> mobileUserAgent
+    }
+
+    private suspend fun loadBrowserPalette() {
+        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val dark = when (preferences.theme.get().name) {
+            "LIGHT" -> false
+            "DARK" -> true
+            else -> systemDark
+        }
+        val pureBlack = dark && preferences.pureBlackTheme.get()
+        browserSurfaceColor = when {
+            pureBlack -> Color.BLACK
+            dark -> DARK_BACKGROUND
+            else -> 0xFFF7F5FA.toInt()
+        }
+        browserToolbarColor = when {
+            pureBlack -> Color.BLACK
+            dark -> DARK_TOOLBAR
+            else -> 0xFFEDEAF1.toInt()
+        }
+        browserPillColor = if (dark) DARK_PILL else 0xFFE5E1E8.toInt()
+        browserTextColor = if (dark) Color.WHITE else 0xFF1B1B1F.toInt()
+        browserMutedTextColor = if (dark) Color.LTGRAY else 0xFF49454F.toInt()
+        browserAccentColor = runCatching {
+            Color.parseColor(preferences.customAccentColor.get().takeIf(String::isNotBlank)
+                ?: preferences.customThemeColor.get())
+        }.getOrDefault(if (dark) 0xFFD0BCFF.toInt() else 0xFF6750A4.toInt())
+        window.statusBarColor = browserSurfaceColor
+        window.navigationBarColor = browserToolbarColor
+        window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        browserRoot?.setBackgroundColor(browserSurfaceColor)
+        toolbarView?.setBackgroundColor(browserToolbarColor)
+        addressContainer?.background = roundedBackground(browserPillColor, dp(24))
+        addressLabel?.setTextColor(browserTextColor)
+        toolbarDownloadStatus?.apply { setTextColor(browserTextColor); background = roundedBackground(browserPillColor, dp(12)) }
+        tabCounter?.apply { setTextColor(browserTextColor); background = roundedBackground(browserPillColor, dp(10)) }
+        updateBookmarkButton()
     }
 
     private fun installBrowserGestures(view: WebView) {
@@ -1117,6 +1207,51 @@ class InAppBrowserActivity : ComponentActivity() {
         if (!isDisplayableAddress(url)) return
         currentUrl = url
         if (addressEditor == null) addressLabel?.text = cleanAddress(url)
+        updateBookmarkButton()
+    }
+
+    private fun toggleCurrentBookmark() {
+        if (!isHttpAddress(currentUrl)) return
+        val existing = browserData.state.value.bookmarks.firstOrNull { it.url == currentUrl }
+        if (existing == null) {
+            browserData.addBookmark(browserWebView?.title.orEmpty(), currentUrl)
+            Toast.makeText(this, R.string.npmorphe_browser_bookmark_added, Toast.LENGTH_SHORT).show()
+        } else {
+            browserData.deleteBookmark(existing.id)
+            Toast.makeText(this, R.string.delete, Toast.LENGTH_SHORT).show()
+        }
+        updateBookmarkButton()
+    }
+
+    private fun updateBookmarkButton() {
+        val isBookmarked = browserData.state.value.bookmarks.any { it.url == currentUrl }
+        bookmarkButton?.apply {
+            text = if (isBookmarked) "★" else "☆"
+            setTextColor(if (isBookmarked) browserAccentColor else browserMutedTextColor)
+            contentDescription = getString(R.string.npmorphe_browser_bookmarks_title)
+        }
+    }
+
+    private fun saveCurrentPage() {
+        val webView = browserWebView ?: return
+        val output = File(cacheDir, "npmorphe_page_${System.currentTimeMillis()}.mht")
+        webView.saveWebArchive(output.absolutePath, false) { savedPath ->
+            if (savedPath.isNullOrBlank()) return@saveWebArchive
+            runOnUiThread {
+                runCatching {
+                    val uri = InstallerFileProvider.getUriForFile(this, File(savedPath))
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/x-mimearchive"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(share, null))
+                    Toast.makeText(this, R.string.npmorphe_browser_page_saved, Toast.LENGTH_SHORT).show()
+                }.onFailure { error ->
+                    Toast.makeText(this, error.message ?: getString(R.string.npmorphe_browser_page_saved), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun handleUrlScheme(uri: Uri): Boolean {
@@ -1297,6 +1432,8 @@ class InAppBrowserActivity : ComponentActivity() {
         const val EXTRA_RESULT_PERMANENT = "npmorphe.browser.result_permanent"
         const val EXTRA_RETURN_ON_DOWNLOAD = "npmorphe.browser.return_on_download"
         const val NO_DOWNLOAD_MANAGER_ID = -1L
+        const val SESSION_PREFERENCES = "npmorphe_browser_session"
+        const val CLEAR_TABS_ON_RESUME = "clear_tabs_on_resume"
         private const val DOWNLOAD_PREFERENCES = "npmorphe_downloaded_base_apks"
         private const val DARK_BACKGROUND = 0xFF121212.toInt()
         private const val DARK_TOOLBAR = 0xFF191919.toInt()

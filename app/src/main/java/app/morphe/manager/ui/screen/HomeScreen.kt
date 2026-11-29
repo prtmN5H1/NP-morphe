@@ -20,6 +20,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import app.morphe.manager.R
 import app.morphe.manager.data.room.apps.installed.trackingKey
 import app.morphe.manager.domain.batch.BatchTarget
@@ -85,6 +87,7 @@ fun HomeScreen(
     val rollbackBannerPackages by rollbackBackupRepository.cleanupBannerPackages.collectAsStateWithLifecycle()
     val rollbackBannerPackage = rollbackBannerPackages.firstOrNull { it in pendingRollbackPrompts }
     LaunchedEffect(rollbackBackupRepository) { rollbackBackupRepository.refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { installViewModel.onManagerResumed() }
     LaunchedEffect(pendingRollbackPrompts, rollbackBannerPackages) {
         pendingRollbackPrompts.firstOrNull { it !in rollbackBannerPackages }
             ?.let(installViewModel::showRollbackCleanupPrompt)
@@ -172,6 +175,9 @@ fun HomeScreen(
     val homeAppCategoryState = homeAppState?.categoryState ?: HomeAppCategoryState(emptyList(), emptyMap())
     val homeAppCategoryViewMode = homeAppState?.categoryViewMode ?: HomeAppCategoryViewMode.ALL_APPS
     val homeAppSourceGroups = homeAppState?.sourceGroups ?: emptyList()
+    val homeAppOrder = remember(homeAppItems) { homeAppItems.map { it.id } }
+    val homeAppSourceGroupOrder = remember(homeAppSourceGroups) { homeAppSourceGroups.map { it.uid } }
+    val homeAppCategoryOrder = remember(homeAppCategoryState.categories) { homeAppCategoryState.categories.map { it.id } }
     val bundlePipelineLoading = homeAppState == null
     val batchRun by homeViewModel.batchRun.collectAsStateWithLifecycle()
     val bundleDownloadWaiting by homeViewModel.bundleDownloadWaiting.collectAsStateWithLifecycle()
@@ -185,9 +191,9 @@ fun HomeScreen(
     // Held here rather than in the list, since the bars it docks over the list stand in for the
     // navigation, which gives way to them
     val sectionState = rememberHomeAppsSectionState(
-        initialOrder = homeAppItems.map { it.id },
-        initialSourceGroupOrder = homeAppSourceGroups.map { it.uid },
-        initialCategoryOrder = homeAppCategoryState.categories.map { it.id },
+        initialOrder = homeAppOrder,
+        initialSourceGroupOrder = homeAppSourceGroupOrder,
+        initialCategoryOrder = homeAppCategoryOrder,
         hasContent = homeAppItems.isNotEmpty() || hiddenAppItems.isNotEmpty()
     )
 

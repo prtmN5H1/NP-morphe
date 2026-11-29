@@ -74,6 +74,8 @@ import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.*
 import com.composables.icons.materialsymbols.roundedfilled.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 import sh.calvin.reorderable.ReorderableItem
@@ -472,57 +474,67 @@ private fun SourcesPageContent(
         listedSortMode[0] = sourceSortMode
         listState.requestScrollToItem(0)
     }
-    val orderedSources = remember(localOrder, sources, sourceSortMode, appCounts, patchCounts) {
-        sources.sortedForSourceSort(sourceSortMode, localOrder, appCounts, patchCounts)
+    val orderedSources by produceState(
+        emptyList<PatchBundleSource>(), sources, localOrder, sourceSortMode, appCounts, patchCounts
+    ) {
+        value = withContext(Dispatchers.Default) {
+            sources.sortedForSourceSort(sourceSortMode, localOrder, appCounts, patchCounts)
+        }
     }
     // Apps and patches are searched alongside source names, so one query answers which source
     // carries them. Apps kept from a source still count, as this is how they are found again.
     // Blocked sources stay out, since nothing they hold is reachable anyway
-    val searchMatches: Map<Int, SourceSearchMatches> = remember(
+    val searchMatches by produceState(
+        emptyMap<Int, SourceSearchMatches>(),
         bundleInfo, listedAppsBySource, appMetadata, blockedSources, search.query
     ) {
-        val query = search.query.takeIf { it.isNotBlank() } ?: return@remember emptyMap()
-        buildMap {
-            bundleInfo.forEach { (uid, info) ->
-                if (uid in blockedSources) return@forEach
-                val matches = SourceSearchMatches(
-                    apps = listedAppsBySource[uid].orEmpty().count { packageName ->
-                        appMatchesQuery(packageName, appMetadata[packageName]?.displayName, query)
-                    },
-                    patches = info.patches.count { it.matchesQuery(query) }
-                )
-                if (matches.apps > 0 || matches.patches > 0) put(uid, matches)
+        val query = search.query
+        value = if (query.isBlank()) emptyMap() else withContext(Dispatchers.Default) {
+            buildMap {
+                bundleInfo.forEach { (uid, info) ->
+                    if (uid in blockedSources) return@forEach
+                    val matches = SourceSearchMatches(
+                        apps = listedAppsBySource[uid].orEmpty().count { packageName ->
+                            appMatchesQuery(packageName, appMetadata[packageName]?.displayName, query)
+                        },
+                        patches = info.patches.count { it.matchesQuery(query) }
+                    )
+                    if (matches.apps > 0 || matches.patches > 0) put(uid, matches)
+                }
             }
         }
     }
-    val filteredSources = remember(
-        orderedSources, sourceFilter, blockedSources, metadataFetchErrors, autoUpdatesDisabled, loadingPausedUids,
-        appCounts, activeSourceGroup
+    val filteredSources by produceState(
+        emptyList<PatchBundleSource>(), orderedSources, sourceFilter, blockedSources,
+        metadataFetchErrors, autoUpdatesDisabled, loadingPausedUids, appCounts, activeSourceGroup
     ) {
-        orderedSources.filter { source ->
-            (activeSourceGroup == null || source.uid in activeSourceGroup.sourceUids) && sourceFilter.matches(
-                source = source,
-                blocked = source.uid in blockedSources,
-                unreachable = source.uid in metadataFetchErrors,
-                updateOff = source.uid.toString() in autoUpdatesDisabled,
-                loadingPaused = source.uid.toString() in loadingPausedUids,
-                hasDeselectedApps = appCounts[source.uid]?.let { it.brought < it.listed } == true
-            )
+        value = withContext(Dispatchers.Default) {
+            orderedSources.filter { source ->
+                (activeSourceGroup == null || source.uid in activeSourceGroup.sourceUids) && sourceFilter.matches(
+                    source = source,
+                    blocked = source.uid in blockedSources,
+                    unreachable = source.uid in metadataFetchErrors,
+                    updateOff = source.uid.toString() in autoUpdatesDisabled,
+                    loadingPaused = source.uid.toString() in loadingPausedUids,
+                    hasDeselectedApps = appCounts[source.uid]?.let { it.brought < it.listed } == true
+                )
+            }
         }
     }
-    val visibleSources = remember(filteredSources, searchMatches, search.query) {
+    val visibleSources by produceState(
+        emptyList<PatchBundleSource>(), filteredSources, searchMatches, search.query
+    ) {
         val query = search.query
-        if (query.isBlank()) return@remember filteredSources
-        filteredSources
-            .filter { source -> source.matchesQuery(query) || source.uid in searchMatches }
-            // A source the query names comes first, then the ones patching an app it names, then
-            // the rest by matching patches. The sort is stable, so ties keep the order the sort
-            // mode gave them, and clearing the query drops back to that order untouched
-            .sortedWith(
-                compareByDescending<PatchBundleSource> { it.matchesQuery(query) }
-                    .thenByDescending { searchMatches[it.uid]?.apps ?: 0 }
-                    .thenByDescending { searchMatches[it.uid]?.patches ?: 0 }
-            )
+        value = withContext(Dispatchers.Default) {
+            if (query.isBlank()) filteredSources else filteredSources
+                .filter { source -> source.matchesQuery(query) || source.uid in searchMatches }
+                // Keep the user's selected ordering when relevance scores tie.
+                .sortedWith(
+                    compareByDescending<PatchBundleSource> { it.matchesQuery(query) }
+                        .thenByDescending { searchMatches[it.uid]?.apps ?: 0 }
+                        .thenByDescending { searchMatches[it.uid]?.patches ?: 0 }
+                )
+        }
     }
     // The alphabet rail reads positions off a list that is in name order, which a search ranking
     // results by relevance no longer is
@@ -687,12 +699,8 @@ private fun SourcesPageContent(
             options = buildList {
                 add(SortModeOption("ALL", stringResource(R.string.npmorphe_source_groups_all)))
                 sourceGroups.forEach { add(SortModeOption(it.id, it.name)) }
-                add(SortModeOption("__MANAGE__", stringResource(R.string.npmorphe_source_groups_manage)))
             },
-            onSelect = { selected ->
-                if (selected == "__MANAGE__") editSourceGroup(null)
-                else scope.launch { prefs.sourceGroupFilter.update(selected) }
-            }
+            onSelect = { selected -> scope.launch { prefs.sourceGroupFilter.update(selected) } }
         )
     )
 
@@ -720,7 +728,7 @@ private fun SourcesPageContent(
                             quickEditGroupName = group.name
                         }
                     },
-                    onLongClick = { activeSourceGroup?.let(::editSourceGroup) }
+                    onLongClick = { editSourceGroup(null) }
                 ),
                 subtitle = if (reorder != null) {
                     stringResource(R.string.reorder_list_hint)
@@ -837,7 +845,7 @@ private fun SourcesPageContent(
                         }
                     ) {
                         if (isLoadingSources) {
-                            items(SourceShimmerRows, key = { index -> "shimmer_$index" }) {
+                            items(SourceShimmerRows, key = { index -> "shimmer_$index" }, contentType = { "shimmer" }) {
                                 ShimmerBundleRow()
                             }
                         }
@@ -851,7 +859,7 @@ private fun SourcesPageContent(
                             }
                         }
 
-                        items(visibleSources, key = { bundle -> bundle.uid }) { bundle ->
+                        items(visibleSources, key = { bundle -> bundle.uid }, contentType = { "source" }) { bundle ->
                             val useExperimentalVersions = bundle.uid.toString() in experimentalVersionsEnabled
 
                             val isFirstCard = bundle.uid == visibleSources.firstOrNull()?.uid
@@ -1045,7 +1053,18 @@ private fun SourcesPageContent(
     if (showSourceGroupEditor) {
         AlertDialog(
             onDismissRequest = { showSourceGroupEditor = false },
-            title = { Text(stringResource(R.string.npmorphe_source_groups_title)) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (editingSourceGroupId == null) stringResource(R.string.npmorphe_source_groups_create_new)
+                        else stringResource(R.string.npmorphe_source_groups_editing, sourceGroupName),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { editSourceGroup(null) }) {
+                        Text("+ ${stringResource(R.string.npmorphe_source_groups_new)}")
+                    }
+                }
+            },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
             text = {
                 Column(
@@ -1068,19 +1087,25 @@ private fun SourcesPageContent(
                     )
                     sourceGroups.forEach { group ->
                         Surface(
-                            color = if (editingSourceGroupId == group.id) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = if (editingSourceGroupId == group.id) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(16.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, if (editingSourceGroupId == group.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            Text(group.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { shareSourceGroup(group) }) { Text(stringResource(R.string.share)) }
-                            TextButton(onClick = { editSourceGroup(group) }) { Text(stringResource(R.string.rename)) }
-                            TextButton(onClick = {
-                                persistSourceGroups(sourceGroups.filterNot { it.id == group.id })
-                                if (sourceGroupFilter == group.id) scope.launch { prefs.sourceGroupFilter.update("ALL") }
-                            }) { Text(stringResource(R.string.delete)) }
+                                Text(group.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                IconButton(onClick = { shareSourceGroup(group) }) {
+                                    Icon(MaterialSymbols.Rounded.Share, contentDescription = stringResource(R.string.share))
+                                }
+                                IconButton(onClick = { editSourceGroup(group) }) {
+                                    Icon(MaterialSymbols.Rounded.Edit, contentDescription = stringResource(R.string.rename))
+                                }
+                                IconButton(onClick = {
+                                    persistSourceGroups(sourceGroups.filterNot { it.id == group.id })
+                                    if (sourceGroupFilter == group.id) scope.launch { prefs.sourceGroupFilter.update("ALL") }
+                                }) {
+                                    Icon(MaterialSymbols.Rounded.Delete, contentDescription = stringResource(R.string.delete))
+                                }
                             }
                         }
                     }
@@ -1172,7 +1197,7 @@ private fun SourcesPageContent(
     if (quickEditGroupId != null) {
         AlertDialog(
             onDismissRequest = { quickEditGroupId = null },
-            title = { Text(stringResource(R.string.npmorphe_source_groups_title)) },
+            title = { Text(stringResource(R.string.npmorphe_source_groups_assign)) },
             text = {
                 OutlinedTextField(
                     value = quickEditGroupName,

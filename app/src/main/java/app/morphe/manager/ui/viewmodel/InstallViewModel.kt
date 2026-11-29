@@ -1290,6 +1290,12 @@ class InstallViewModel(
             val cleanupEnabled = prefs.rollbackAutoCleanupEnabled.get() &&
                     packageName !in prefs.rollbackAutoCleanupDisabledApps.get()
             rollbackBackupRepository.refresh()
+            if (cleanupEnabled && packageName !in rollbackBackupRepository.cleanupPendingPackages.value &&
+                rollbackBackupRepository.get(packageName) != null
+            ) {
+                rollbackBackupRepository.registerCleanupPrompt(packageName)
+                rollbackBackupRepository.refresh()
+            }
             val pending = packageName in rollbackBackupRepository.cleanupPendingPackages.value
             val alreadyBanner = packageName in rollbackBackupRepository.cleanupBannerPackages.value
             if (cleanupEnabled && pending && !alreadyBanner && rollbackBackupRepository.get(packageName) != null) {
@@ -1306,7 +1312,10 @@ class InstallViewModel(
     fun dismissRollbackCleanupPrompt() {
         val packageName = rollbackCleanupPromptPackage?.second ?: return
         rollbackCleanupPromptPackage = null
-        applicationScope.launch(Dispatchers.IO) { rollbackBackupRepository.markCleanupPromptDismissed(packageName) }
+        applicationScope.launch(Dispatchers.IO) {
+            rollbackBackupRepository.markCleanupPromptDismissed(packageName)
+            showPersistentRollbackNotification(packageName)
+        }
     }
 
     fun showRollbackCleanupPrompt(packageName: String) {
@@ -1320,7 +1329,10 @@ class InstallViewModel(
 
     fun keepRollbackBackup(packageName: String) {
         rollbackCleanupPromptPackage = null
-        applicationScope.launch(Dispatchers.IO) { rollbackBackupRepository.keepBackup(packageName) }
+        applicationScope.launch(Dispatchers.IO) {
+            rollbackBackupRepository.keepBackup(packageName)
+            showPersistentRollbackNotification(packageName)
+        }
     }
 
     fun clearRollbackBackup(packageName: String) {
@@ -1374,6 +1386,13 @@ class InstallViewModel(
         }
     }
 
+    private suspend fun showPersistentRollbackNotification(packageName: String) {
+        if (rollbackBackupRepository.get(packageName) == null) return
+        val appName = pm.getApplicationInfo(packageName)?.loadLabel(app.packageManager)?.toString()
+            ?.takeIf(String::isNotBlank) ?: packageName
+        RollbackBackupPromptNotifier.show(app, packageName, appName)
+    }
+
     fun getPreferredInstallerToken(): InstallerManager.Token =
         installerManager.getPreferredToken()
 
@@ -1422,16 +1441,6 @@ class InstallViewModel(
         installedPackageName = packageName
         appDataResolver.invalidate(packageName)
         installState = InstallState.Installed(packageName)
-        pendingRollbackVerificationPackage = packageName
-        applicationScope.launch(Dispatchers.IO) {
-            val cleanupEnabled = prefs.rollbackAutoCleanupEnabled.get() &&
-                    packageName !in prefs.rollbackAutoCleanupDisabledApps.get()
-            if (cleanupEnabled && rollbackBackupRepository.registerCleanupPrompt(packageName)) {
-                val appName = pm.getApplicationInfo(packageName)?.loadLabel(app.packageManager)?.toString()
-                    ?.takeIf(String::isNotBlank) ?: packageName
-                RollbackBackupPromptNotifier.show(app, packageName, appName)
-            }
-        }
         applicationScope.launch(Dispatchers.IO) {
             if (prefs.downloadAutoDeleteMode.get() == DownloadAutoDeleteMode.AFTER_INSTALL) {
                 apkDownloadManager.deleteCompletedForPackage(packageName)
