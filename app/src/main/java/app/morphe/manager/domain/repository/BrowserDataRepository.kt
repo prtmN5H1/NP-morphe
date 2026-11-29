@@ -119,11 +119,22 @@ class BrowserDataRepository(
     fun deleteBookmark(id: String) = mutate { it.copy(bookmarks = it.bookmarks.filterNot { bookmark -> bookmark.id == id }) }
 
     fun recordVisit(url: String, title: String) {
+        if (isDownloadTriggerUrl(url)) return
         val normalized = validWebUrl(url) ?: return
         mutate { current ->
             val entry = BrowserHistoryEntry(UUID.randomUUID().toString(), title.ifBlank { Uri.parse(normalized).host.orEmpty() }, normalized, System.currentTimeMillis())
             current.copy(history = (listOf(entry) + current.history.filterNot { it.url == normalized }).take(MAX_HISTORY))
         }
+    }
+
+    fun lastVisitedUrl(): String? = _state.value.history.firstOrNull { !isDownloadTriggerUrl(it.url) }?.url
+
+    private fun isDownloadTriggerUrl(url: String): Boolean {
+        val normalized = url.lowercase(Locale.ROOT)
+        if ("/download/" in normalized || "key=" in normalized || "forcebaseapk" in normalized) return true
+        val path = runCatching { Uri.parse(url).path.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        return path.endsWith(".apk") || path.endsWith(".apkm") || path.endsWith(".apks") ||
+            path.endsWith(".xapk") || path.endsWith(".nps") || path.endsWith(".np")
     }
 
     fun deleteHistoryEntry(id: String) = mutate { it.copy(history = it.history.filterNot { entry -> entry.id == id }) }

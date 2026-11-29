@@ -92,6 +92,7 @@ class InAppBrowserActivity : ComponentActivity() {
     private var quickActions = setOf("FORWARD", "BOOKMARK", "DOWNLOADS", "REFRESH", "SHARE")
     private var autoHideToolbar = false
     private var pullToRefreshEnabled = true
+    private var toolbarHiddenByScroll = false
     private var userAgentMode = "MOBILE"
     private var customUserAgent = ""
     private var configuredStartupUrl = ""
@@ -118,6 +119,7 @@ class InAppBrowserActivity : ComponentActivity() {
     private var requestedVersion: String? = null
     private var activeDownloadId: String? = null
     private val activeDownloadIds = linkedSetOf<String>()
+    private val downloadTriggeredUrls = linkedSetOf<String>()
     private var returnOnDownload = false
     private var downloadObserverJob: Job? = null
     private lateinit var mobileUserAgent: String
@@ -165,7 +167,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 expandApkBrowserTemplate(APK_BROWSER_DEFAULT_URL, appName, packageId, requestedVersion)
             )
             val startUrl = when (preferences.browserStartupPage.get()) {
-                "LAST_VISITED" -> browserData.state.value.history.firstOrNull()?.url?.takeIf(::isHttpAddress)
+                "LAST_VISITED" -> browserData.lastVisitedUrl()?.takeIf(::isHttpAddress)
                     ?: savedDefault ?: suppliedUrl ?: builtIn
                 "CUSTOM" -> preferences.browserCustomHomepage.get().takeIf(::isHttpAddress)
                     ?.let(::normalizeApkBrowserAddress) ?: savedDefault ?: suppliedUrl ?: builtIn
@@ -229,7 +231,7 @@ class InAppBrowserActivity : ComponentActivity() {
                 ?.let { normalizeApkBrowserAddress(expandApkBrowserTemplate(it, appName, packageId, requestedVersion)) }
             val builtInUrl = normalizeApkBrowserAddress(expandApkBrowserTemplate(APK_BROWSER_DEFAULT_URL, appName, packageId, requestedVersion))
             configuredStartupUrl = when (nextStartupPage) {
-                "LAST_VISITED" -> browserData.state.value.history.firstOrNull()?.url?.takeIf(::isHttpAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
+                "LAST_VISITED" -> browserData.lastVisitedUrl()?.takeIf(::isHttpAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
                 "CUSTOM" -> preferences.browserCustomHomepage.get().takeIf(::isHttpAddress)?.let(::normalizeApkBrowserAddress) ?: savedDefault ?: suppliedUrl ?: builtInUrl
                 else -> savedDefault ?: suppliedUrl ?: builtInUrl
             }
@@ -250,9 +252,11 @@ class InAppBrowserActivity : ComponentActivity() {
             customUserAgent = nextCustomUserAgent
             if (toolbarPosition != nextToolbarPosition) applyToolbarPosition(nextToolbarPosition)
             if (!autoHideToolbar) {
-                toolbarView?.translationY = 0f
-                toolbarView?.alpha = 1f
-                progressBar?.alpha = 1f
+                toolbarHiddenByScroll = false
+                toolbarView?.animate()?.cancel()
+                toolbarView?.apply { visibility = View.VISIBLE; translationY = 0f; alpha = 1f }
+                progressBar?.animate()?.cancel()
+                progressBar?.apply { alpha = 1f; visibility = if (pageLoading) View.VISIBLE else View.GONE }
             }
             if (userAgentChanged) {
                 desktopMode = nextDesktopMode
@@ -376,7 +380,7 @@ class InAppBrowserActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: WebView, url: String) {
                     super.onPageFinished(view, url)
-                    browserData.recordVisit(url, view.title.orEmpty())
+                    if (url !in downloadTriggeredUrls) browserData.recordVisit(url, view.title.orEmpty())
                     browserData.scriptsFor(url, UserScriptRunAt.DOCUMENT_END).forEach { script ->
                         view.evaluateJavascript(script.source, null)
                     }
@@ -514,7 +518,7 @@ class InAppBrowserActivity : ComponentActivity() {
             statusInset.layoutParams = statusInset.layoutParams.apply { height = bars.top }
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             navigationInset.layoutParams = navigationInset.layoutParams.apply {
-                height = if (toolbarPosition == "BOTTOM" && ime > bars.bottom) 0 else bars.bottom
+                height = if (toolbarPosition == "BOTTOM") maxOf(bars.bottom, ime) else bars.bottom
             }
             insets
         }
@@ -576,6 +580,22 @@ class InAppBrowserActivity : ComponentActivity() {
         return button
     }
 
+    private fun popupActionButton(symbol: String, description: String, width: Int, action: (View) -> Unit): TextView =
+        TextView(this).apply {
+            text = symbol
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = roundedBackground(DARK_PILL, dp(12))
+            contentDescription = description
+            isClickable = true
+            isFocusable = true
+            minimumHeight = dp(48)
+            minimumWidth = dp(48)
+            setOnClickListener { action(this) }
+            layoutParams = LinearLayout.LayoutParams(width.coerceAtLeast(dp(48)), dp(48))
+        }
+
     private fun refreshButton(width: Int): ComposeView {
         val button = ComposeView(this)
         button.contentDescription = getString(R.string.refresh)
@@ -599,13 +619,13 @@ class InAppBrowserActivity : ComponentActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         val shortcuts = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        fun addShortcut(icon: ImageVector, label: String, action: () -> Unit) {
+        fun addShortcut(symbol: String, label: String, action: () -> Unit) {
             shortcuts.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 contentDescription = label
                 setPadding(dp(3), dp(6), dp(3), dp(6))
-                addView(iconButton(icon, label, dp(44)) { popup.dismiss(); action() })
+                addView(popupActionButton(symbol, label, dp(44)) { popup.dismiss(); action() })
                 addView(TextView(this@InAppBrowserActivity).apply {
                     text = label
                     textSize = 9f
@@ -616,13 +636,13 @@ class InAppBrowserActivity : ComponentActivity() {
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val bookmarked = browserData.state.value.bookmarks.firstOrNull { it.url == currentUrl }
-        val shortcutActions: List<Pair<String, Triple<ImageVector, String, () -> Unit>>> = listOf(
-            "FORWARD" to Triple(MaterialSymbols.Rounded.Arrow_forward, getString(R.string.npmorphe_apk_browser_forward)) {
+        val shortcutActions: List<Pair<String, Triple<String, String, () -> Unit>>> = listOf(
+            "FORWARD" to Triple("→", getString(R.string.npmorphe_apk_browser_forward)) {
                 val webView = browserWebView
                 if (webView?.canGoForward() == true) webView.goForward()
                 Unit
             },
-            "BOOKMARK" to Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.npmorphe_browser_bookmarks_title)) {
+            "BOOKMARK" to Triple(if (bookmarked == null) "☆" else "★", getString(R.string.npmorphe_browser_bookmarks_title)) {
                 if (bookmarked == null) {
                     browserData.addBookmark(browserWebView?.title.orEmpty(), currentUrl)
                     Toast.makeText(this, R.string.npmorphe_browser_bookmark_added, Toast.LENGTH_SHORT).show()
@@ -631,40 +651,40 @@ class InAppBrowserActivity : ComponentActivity() {
                     Toast.makeText(this, R.string.delete, Toast.LENGTH_SHORT).show()
                 }
             },
-            "DOWNLOADS" to Triple(MaterialSymbols.Rounded.Download, getString(R.string.npmorphe_downloads_title)) {
+            "DOWNLOADS" to Triple("↓", getString(R.string.npmorphe_downloads_title)) {
                 startActivity(DownloadedApksActivity.intent(this))
             },
-            "REFRESH" to Triple(MaterialSymbols.Rounded.Refresh, getString(R.string.refresh)) {
+            "REFRESH" to Triple(if (pageLoading) "×" else "↻", getString(R.string.refresh)) {
                 if (pageLoading) browserWebView?.stopLoading() else browserWebView?.reload()
                 Unit
             },
-            "SHARE" to Triple(MaterialSymbols.Rounded.Share, getString(R.string.share)) { shareUrls(listOf(currentUrl)) }
+            "SHARE" to Triple("↗", getString(R.string.share)) { shareUrls(listOf(currentUrl)) }
         )
         shortcutActions.filter { it.first in quickActions }.forEach { (_, action) ->
             addShortcut(action.first, action.second, action.third)
         }
         content.addView(shortcuts)
         content.addView(View(this).apply { setBackgroundColor(Color.DKGRAY) }, LinearLayout.LayoutParams(-1, dp(1)))
-        val items: List<Triple<ImageVector, String, () -> Unit>> = listOf(
-            Triple(MaterialSymbols.Rounded.Add, getString(R.string.npmorphe_browser_new_tab)) { openNewTab(configuredStartupUrl) },
-            Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.npmorphe_browser_bookmarks_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_BOOKMARKS)) },
-            Triple(MaterialSymbols.Rounded.History, getString(R.string.npmorphe_browser_history_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_HISTORY)) },
-            Triple(MaterialSymbols.Rounded.Download, getString(R.string.npmorphe_downloads_title)) { startActivity(DownloadedApksActivity.intent(this)) },
-            Triple(MaterialSymbols.Rounded.Code, getString(R.string.npmorphe_browser_userscripts_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_USERSCRIPTS)) },
-            Triple(MaterialSymbols.Rounded.Language, getString(R.string.npmorphe_browser_desktop_site)) { setDesktopMode(!desktopMode) },
-            Triple(MaterialSymbols.Rounded.Content_copy, getString(R.string.npmorphe_browser_copy_link)) { copyCurrentLink() },
-            Triple(MaterialSymbols.Rounded.Bookmarks, getString(R.string.home_apk_browser_set_default)) { saveCurrentAsDefault() },
-            Triple(MaterialSymbols.Rounded.Open_in_new, getString(R.string.npmorphe_browser_open_external)) { openExternalBrowser() },
-            Triple(MaterialSymbols.Rounded.Tune, getString(R.string.npmorphe_browser_settings_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl)) }
+        val items: List<Triple<String, String, () -> Unit>> = listOf(
+            Triple("+", getString(R.string.npmorphe_browser_new_tab)) { openNewTab(configuredStartupUrl) },
+            Triple("☆", getString(R.string.npmorphe_browser_bookmarks_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_BOOKMARKS)) },
+            Triple("◷", getString(R.string.npmorphe_browser_history_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_HISTORY)) },
+            Triple("↓", getString(R.string.npmorphe_downloads_title)) { startActivity(DownloadedApksActivity.intent(this)) },
+            Triple("{ }", getString(R.string.npmorphe_browser_userscripts_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl, BrowserSettingsActivity.PAGE_USERSCRIPTS)) },
+            Triple("◎", getString(R.string.npmorphe_browser_desktop_site)) { setDesktopMode(!desktopMode) },
+            Triple("⧉", getString(R.string.npmorphe_browser_copy_link)) { copyCurrentLink() },
+            Triple("☆", getString(R.string.home_apk_browser_set_default)) { saveCurrentAsDefault() },
+            Triple("↗", getString(R.string.npmorphe_browser_open_external)) { openExternalBrowser() },
+            Triple("⋮", getString(R.string.npmorphe_browser_settings_title)) { startActivity(BrowserSettingsActivity.intent(this, currentUrl)) }
         )
         val menuItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        items.forEachIndexed { index, (icon, label, action) ->
+        items.forEachIndexed { index, (symbol, label, action) ->
             if (index == 1 || index == 4 || index == 6) menuItems.addView(View(this).apply { setBackgroundColor(Color.DKGRAY) }, LinearLayout.LayoutParams(-1, dp(1)))
             val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(48)
                 setOnClickListener { popup.dismiss(); action() }
-                addView(iconButton(icon, label, dp(44)) { popup.dismiss(); action() })
+                addView(popupActionButton(symbol, label, dp(44)) { popup.dismiss(); action() })
                 addView(TextView(this@InAppBrowserActivity).apply {
                     text = label
                     textSize = 14f
@@ -693,12 +713,12 @@ class InAppBrowserActivity : ComponentActivity() {
             setPadding(dp(16), dp(4), dp(16), dp(4))
         }
         val topActions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        fun actionChip(icon: ImageVector, label: String, action: () -> Unit): View = LinearLayout(this).apply {
+        fun actionChip(symbol: String, label: String, action: () -> Unit): View = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
             background = roundedBackground(DARK_PILL, dp(14))
             setPadding(dp(4), 0, dp(12), 0)
-            addView(iconButton(icon, label, dp(44)) { action() })
+            addView(popupActionButton(symbol, label, dp(44)) { action() })
             addView(TextView(this@InAppBrowserActivity).apply {
                 text = label
                 setTextColor(Color.WHITE)
@@ -706,10 +726,10 @@ class InAppBrowserActivity : ComponentActivity() {
             })
             setOnClickListener { action() }
         }
-        topActions.addView(actionChip(MaterialSymbols.Rounded.Add, getString(R.string.npmorphe_browser_new_tab)) {
+        topActions.addView(actionChip("+", getString(R.string.npmorphe_browser_new_tab)) {
             dialog.dismiss(); openNewTab(configuredStartupUrl)
         }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, 0, dp(6), 0) })
-        topActions.addView(actionChip(MaterialSymbols.Rounded.Close, getString(R.string.npmorphe_browser_tab_close_all)) {
+        topActions.addView(actionChip("×", getString(R.string.npmorphe_browser_tab_close_all)) {
             dialog.dismiss(); closeAllTabs()
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         content.addView(topActions)
@@ -721,12 +741,12 @@ class InAppBrowserActivity : ComponentActivity() {
             selectionActions.removeAllViews()
             selectionActions.visibility = if (multiSelect) View.VISIBLE else View.GONE
             if (multiSelect) {
-                selectionActions.addView(actionChip(MaterialSymbols.Rounded.Share, getString(R.string.npmorphe_browser_tab_share_selected)) {
+                selectionActions.addView(actionChip("↗", getString(R.string.npmorphe_browser_tab_share_selected)) {
                     val urls = selectedIndexes.mapNotNull { browserTabs.getOrNull(it)?.url }.distinct()
                     dialog.dismiss()
                     shareUrls(urls)
                 }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(0, dp(6), dp(6), dp(6)) })
-                selectionActions.addView(actionChip(MaterialSymbols.Rounded.Close, getString(R.string.npmorphe_browser_tab_close_selected)) {
+                selectionActions.addView(actionChip("×", getString(R.string.npmorphe_browser_tab_close_selected)) {
                     val closing = selectedIndexes.sortedDescending()
                     dialog.dismiss()
                     closing.forEach(::closeTab)
@@ -745,11 +765,11 @@ class InAppBrowserActivity : ComponentActivity() {
                     isClickable = true
                     isFocusable = true
                 }
-                if (multiSelect) row.addView(iconButton(
-                    if (selected) MaterialSymbols.Rounded.Check_circle else MaterialSymbols.Rounded.Radio_button_unchecked,
+                if (multiSelect) row.addView(popupActionButton(
+                    if (selected) "✓" else "○",
                     getString(R.string.npmorphe_browser_tab_selected), dp(44)
                 ) { selectedIndexes.remove(index).also { if (!it) selectedIndexes.add(index) }; renderTabs() })
-                else row.addView(iconButton(MaterialSymbols.Rounded.Language, getString(R.string.npmorphe_browser_tabs), dp(44)) { switchToTab(index); dialog.dismiss() })
+                else row.addView(popupActionButton("◉", getString(R.string.npmorphe_browser_tabs), dp(44)) { switchToTab(index); dialog.dismiss() })
                 row.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -768,7 +788,7 @@ class InAppBrowserActivity : ComponentActivity() {
                         ellipsize = android.text.TextUtils.TruncateAt.END
                     })
                 }, LinearLayout.LayoutParams(0, dp(58), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
-                row.addView(iconButton(MaterialSymbols.Rounded.Close, getString(R.string.close), dp(44)) { dialog.dismiss(); closeTab(index) })
+                row.addView(popupActionButton("×", getString(R.string.close), dp(44)) { dialog.dismiss(); closeTab(index) })
                 row.setOnClickListener {
                     if (multiSelect) {
                         if (!selectedIndexes.add(index)) selectedIndexes.remove(index)
@@ -936,17 +956,58 @@ class InAppBrowserActivity : ComponentActivity() {
 
     private fun updateToolbarForScroll(scrollY: Int) {
         if (!autoHideToolbar) {
-            toolbarView?.translationY = 0f
-            progressBar?.alpha = 1f
+            toolbarHiddenByScroll = false
+            toolbarView?.animate()?.cancel()
+            toolbarView?.apply { visibility = View.VISIBLE; translationY = 0f; alpha = 1f }
+            progressBar?.animate()?.cancel()
+            progressBar?.apply { alpha = 1f; visibility = if (pageLoading) View.VISIBLE else View.GONE }
             lastWebScrollY = scrollY
             return
         }
         if (kotlin.math.abs(scrollY - lastWebScrollY) > dp(8)) {
             val hiding = scrollY > lastWebScrollY && scrollY > dp(32)
-            val offset = if (toolbarPosition == "BOTTOM") dp(56).toFloat() else -dp(56).toFloat()
-            toolbarView?.animate()?.translationY(if (hiding) offset else 0f)?.alpha(if (hiding) 0f else 1f)?.setDuration(160L)?.start()
-            progressBar?.animate()?.alpha(if (hiding) 0f else 1f)?.setDuration(160L)?.start()
-            if (hiding) progressBar?.visibility = View.GONE else if (pageLoading) progressBar?.visibility = View.VISIBLE
+            if (hiding != toolbarHiddenByScroll) {
+                toolbarHiddenByScroll = hiding
+                val toolbar = toolbarView ?: return
+                val progress = progressBar
+                toolbar.animate().cancel()
+                progress?.animate()?.cancel()
+                if (hiding) {
+                    val offset = if (toolbarPosition == "BOTTOM") dp(56).toFloat() else 0f
+                    toolbar.animate().translationY(offset).alpha(0f).setDuration(160L).withEndAction {
+                        if (toolbarHiddenByScroll) {
+                            toolbar.visibility = View.GONE
+                            toolbar.translationY = 0f
+                            toolbar.alpha = 1f
+                        }
+                    }.start()
+                    progress?.let { bar ->
+                        bar.animate()
+                            .alpha(0f)
+                            .setDuration(160L)
+                            .withEndAction {
+                            if (toolbarHiddenByScroll) {
+                                bar.visibility = View.GONE
+                                bar.alpha = 1f
+                            }
+                            }
+                            .start()
+                    }
+                } else {
+                    toolbar.apply {
+                        visibility = View.VISIBLE
+                        translationY = if (toolbarPosition == "BOTTOM") dp(56).toFloat() else 0f
+                        alpha = 0f
+                    }
+                    toolbar.animate().translationY(0f).alpha(1f).setDuration(160L).start()
+                    if (pageLoading) {
+                        progress?.apply { visibility = View.VISIBLE; alpha = 0f }
+                        progress?.animate()?.alpha(1f)?.setDuration(160L)?.start()
+                    } else {
+                        progress?.visibility = View.GONE
+                    }
+                }
+            }
         }
         lastWebScrollY = scrollY
     }
@@ -961,9 +1022,12 @@ class InAppBrowserActivity : ComponentActivity() {
 
         toolbarPosition = normalizedPosition
         toolbar.animate().cancel()
+        toolbarHiddenByScroll = false
+        toolbar.visibility = View.VISIBLE
         toolbar.translationY = 0f
         toolbar.alpha = 1f
         progress.animate().cancel()
+        progress.visibility = if (pageLoading) View.VISIBLE else View.GONE
         progress.alpha = 1f
         root.removeView(toolbar)
         root.removeView(progress)
@@ -1084,6 +1148,8 @@ class InAppBrowserActivity : ComponentActivity() {
         mimeType: String?,
         referer: String
     ) {
+        downloadTriggeredUrls += url
+        if (downloadTriggeredUrls.size > 64) downloadTriggeredUrls.remove(downloadTriggeredUrls.first())
         val agent = userAgent?.takeIf(String::isNotBlank) ?: mobileUserAgent
         val fileName = runCatching { resolveDownloadName(url, contentDisposition, mimeType) }.getOrDefault("download.apk")
         activeDownloadId = ApkDownloadService.enqueue(
