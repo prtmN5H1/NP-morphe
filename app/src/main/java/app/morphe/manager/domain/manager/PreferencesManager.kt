@@ -247,7 +247,10 @@ class PreferencesManager(
     /** Policy applied to private downloaded base APKs after patching or installation. */
     val downloadAutoDeleteMode = enumPreference("download_auto_delete_mode", DownloadAutoDeleteMode.KEEP_MANUALLY)
 
-    val browserToolbarPosition = stringPreference("browser_toolbar_position", "TOP")
+    val browserToolbarPosition = stringPreference("browser_toolbar_position", "BOTTOM")
+    val browserShowUrlBar = booleanPreference("browser_show_url_bar", true)
+    val browserShowTabStrip = booleanPreference("browser_show_tab_strip", true)
+    val browserShowNavigationBar = booleanPreference("browser_show_navigation_bar", true)
     val browserAutoHideToolbar = booleanPreference("browser_auto_hide_toolbar", false)
     val browserPullToRefresh = booleanPreference("browser_pull_to_refresh", true)
     val browserDesktopModeDefault = booleanPreference("browser_desktop_mode_default", false)
@@ -259,6 +262,7 @@ class PreferencesManager(
         "browser_quick_actions",
         setOf("FORWARD", "BOOKMARK", "DOWNLOADS", "REFRESH", "SHARE")
     )
+    val browserQuickActionOrder = stringPreference("browser_quick_action_order", "FORWARD,BOOKMARK,DOWNLOADS,REFRESH,SHARE")
 
     /** Whether a batch queue asks the trusted helper for APKs that are missing or behind on its own. */
     val autoDownloadApkHelpersInBatch = booleanPreference("auto_download_apk_helpers_in_batch", false)
@@ -480,7 +484,11 @@ class PreferencesManager(
         val patcherCompletionSound: Boolean? = null,
         val patcherSuccessSoundUri: String? = null,
         val patcherErrorSoundUri: String? = null,
-        val homeAppButtons: HomeAppButtonSnapshot? = null
+        val homeAppButtons: HomeAppButtonSnapshot? = null,
+        val browserShowUrlBar: Boolean? = null,
+        val browserShowTabStrip: Boolean? = null,
+        val browserShowNavigationBar: Boolean? = null,
+        val browserQuickActionOrder: String? = null
     ) {
         /**
          * This snapshot with only the settings of [sections] left in it. Import skips whatever is
@@ -558,6 +566,9 @@ class PreferencesManager(
                 apkBrowserAppDefaultUrls = apkBrowserAppDefaultUrls.takeIf { patching },
                 downloadAutoDeleteMode = downloadAutoDeleteMode.takeIf { patching },
                 browserToolbarPosition = browserToolbarPosition.takeIf { patching },
+                browserShowUrlBar = browserShowUrlBar.takeIf { patching },
+                browserShowTabStrip = browserShowTabStrip.takeIf { patching },
+                browserShowNavigationBar = browserShowNavigationBar.takeIf { patching },
                 browserAutoHideToolbar = browserAutoHideToolbar.takeIf { patching },
                 browserPullToRefresh = browserPullToRefresh.takeIf { patching },
                 browserDesktopModeDefault = browserDesktopModeDefault.takeIf { patching },
@@ -566,6 +577,7 @@ class PreferencesManager(
                 browserStartupPage = browserStartupPage.takeIf { patching },
                 browserCustomHomepage = browserCustomHomepage.takeIf { patching },
                 browserQuickActions = browserQuickActions.takeIf { patching },
+                browserQuickActionOrder = browserQuickActionOrder.takeIf { patching },
                 patcherCompletionSound = patcherCompletionSound.takeIf { patching },
                 patcherSuccessSoundUri = patcherSuccessSoundUri.takeIf { patching },
                 patcherErrorSoundUri = patcherErrorSoundUri.takeIf { patching },
@@ -634,6 +646,9 @@ class PreferencesManager(
         apkBrowserAppDefaultUrls = apkBrowserAppDefaultUrls.get(),
         downloadAutoDeleteMode = downloadAutoDeleteMode.get(),
         browserToolbarPosition = browserToolbarPosition.get(),
+        browserShowUrlBar = browserShowUrlBar.get(),
+        browserShowTabStrip = browserShowTabStrip.get(),
+        browserShowNavigationBar = browserShowNavigationBar.get(),
         browserAutoHideToolbar = browserAutoHideToolbar.get(),
         browserPullToRefresh = browserPullToRefresh.get(),
         browserDesktopModeDefault = browserDesktopModeDefault.get(),
@@ -642,6 +657,7 @@ class PreferencesManager(
         browserStartupPage = browserStartupPage.get(),
         browserCustomHomepage = browserCustomHomepage.get(),
         browserQuickActions = browserQuickActions.get(),
+        browserQuickActionOrder = browserQuickActionOrder.get(),
         patcherCompletionSound = patcherCompletionSound.get(),
         patcherSuccessSoundUri = patcherSuccessSoundUri.get(),
         patcherErrorSoundUri = patcherErrorSoundUri.get()
@@ -736,6 +752,9 @@ class PreferencesManager(
         snapshot.apkBrowserAppDefaultUrls?.let { apkBrowserAppDefaultUrls.value = it }
         snapshot.downloadAutoDeleteMode?.let { downloadAutoDeleteMode.value = it }
         snapshot.browserToolbarPosition?.let { browserToolbarPosition.value = it }
+        snapshot.browserShowUrlBar?.let { browserShowUrlBar.value = it }
+        snapshot.browserShowTabStrip?.let { browserShowTabStrip.value = it }
+        snapshot.browserShowNavigationBar?.let { browserShowNavigationBar.value = it }
         snapshot.browserAutoHideToolbar?.let { browserAutoHideToolbar.value = it }
         snapshot.browserPullToRefresh?.let { browserPullToRefresh.value = it }
         snapshot.browserDesktopModeDefault?.let { browserDesktopModeDefault.value = it }
@@ -744,6 +763,7 @@ class PreferencesManager(
         snapshot.browserStartupPage?.let { browserStartupPage.value = it }
         snapshot.browserCustomHomepage?.let { browserCustomHomepage.value = it }
         snapshot.browserQuickActions?.let { browserQuickActions.value = it }
+        snapshot.browserQuickActionOrder?.let { browserQuickActionOrder.value = it }
         snapshot.patcherCompletionSound?.let { patcherCompletionSound.value = it }
         snapshot.patcherSuccessSoundUri?.let { patcherSuccessSoundUri.value = it }
         snapshot.patcherErrorSoundUri?.let { patcherErrorSoundUri.value = it }

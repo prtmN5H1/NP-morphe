@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -144,6 +146,9 @@ private fun BrowserSettingsScreen(
     var clearWebStorageData by remember { mutableStateOf(true) }
     var clearOpenTabsData by remember { mutableStateOf(false) }
     val toolbarPosition by preferences.browserToolbarPosition.getAsState()
+    val showUrlBar by preferences.browserShowUrlBar.getAsState()
+    val showTabStrip by preferences.browserShowTabStrip.getAsState()
+    val showNavigationBar by preferences.browserShowNavigationBar.getAsState()
     val autoHideToolbar by preferences.browserAutoHideToolbar.getAsState()
     val pullToRefresh by preferences.browserPullToRefresh.getAsState()
     val defaultDesktopMode by preferences.browserDesktopModeDefault.getAsState()
@@ -152,10 +157,12 @@ private fun BrowserSettingsScreen(
     val startupPage by preferences.browserStartupPage.getAsState()
     val customHomepage by preferences.browserCustomHomepage.getAsState()
     val quickActions by preferences.browserQuickActions.getAsState()
+    val quickActionOrder by preferences.browserQuickActionOrder.getAsState()
     var homepageDraft by remember(customHomepage) { mutableStateOf(customHomepage) }
     var userAgentDraft by remember(customUserAgent) { mutableStateOf(customUserAgent) }
     var editingSearch by remember { mutableStateOf(false) }
     var searchDraft by remember(snapshot.customSearchUrl) { mutableStateOf(snapshot.customSearchUrl) }
+    var searchNameDraft by remember(snapshot.customSearchName) { mutableStateOf(snapshot.customSearchName) }
     var editingBookmark by remember { mutableStateOf<BrowserBookmark?>(null) }
     var bookmarkTitle by remember { mutableStateOf("") }
     var bookmarkUrl by remember { mutableStateOf("") }
@@ -222,14 +229,17 @@ private fun BrowserSettingsScreen(
                 item {
                     SettingsCard {
                         Text(stringResource(R.string.npmorphe_browser_general), style = MaterialTheme.typography.titleMedium)
-                        ChoiceRow(stringResource(R.string.npmorphe_browser_search_engine), snapshot.searchEngine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)) { selectionDialog = "engine" }
+                        ChoiceRow(stringResource(R.string.npmorphe_browser_search_engine), if (snapshot.searchEngine == BrowserSearchEngine.CUSTOM) snapshot.customSearchName else snapshot.searchEngine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)) { selectionDialog = "engine" }
                         if (snapshot.searchEngine == BrowserSearchEngine.CUSTOM) {
                             Text(snapshot.customSearchUrl.ifBlank { stringResource(R.string.npmorphe_browser_custom_search_hint) }, style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(searchNameDraft, { searchNameDraft = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.npweb_custom_search_name)) }, singleLine = true)
+                            TextButton(onClick = { repository.setSearchEngine(BrowserSearchEngine.CUSTOM, snapshot.customSearchUrl, searchNameDraft) }) { Text(stringResource(R.string.save)) }
                             TextButton(onClick = { searchDraft = snapshot.customSearchUrl; editingSearch = true }) { Text(stringResource(R.string.npmorphe_settings_edit_url)) }
                         }
                         ChoiceRow(
                             stringResource(R.string.npmorphe_browser_startup_page),
                             stringResource(when (startupPage) {
+                                "HOME" -> R.string.npweb_startup_home
                                 "LAST_VISITED" -> R.string.npmorphe_browser_startup_last
                                 "BLANK" -> R.string.npmorphe_browser_startup_blank
                                 "CUSTOM" -> R.string.npmorphe_browser_startup_custom
@@ -248,6 +258,10 @@ private fun BrowserSettingsScreen(
                 item {
                     SettingsCard {
                         Text(stringResource(R.string.npmorphe_browser_appearance_gestures), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.npweb_toolbar_layout), style = MaterialTheme.typography.titleSmall)
+                        BrowserSwitchRow(stringResource(R.string.npweb_show_url_bar), showUrlBar) { scope.launch { preferences.browserShowUrlBar.update(it) } }
+                        BrowserSwitchRow(stringResource(R.string.npweb_show_tab_strip), showTabStrip) { scope.launch { preferences.browserShowTabStrip.update(it) } }
+                        BrowserSwitchRow(stringResource(R.string.npweb_show_navigation_bar), showNavigationBar) { scope.launch { preferences.browserShowNavigationBar.update(it) } }
                         Text(stringResource(R.string.npmorphe_browser_toolbar_position), style = MaterialTheme.typography.titleSmall)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.RadioButton(selected = toolbarPosition == "TOP", onClick = { scope.launch { preferences.browserToolbarPosition.update("TOP") } })
@@ -258,15 +272,29 @@ private fun BrowserSettingsScreen(
                         BrowserSwitchRow(stringResource(R.string.npmorphe_browser_auto_hide_toolbar), autoHideToolbar) { scope.launch { preferences.browserAutoHideToolbar.update(it) } }
                         BrowserSwitchRow(stringResource(R.string.npmorphe_browser_pull_to_refresh), pullToRefresh) { scope.launch { preferences.browserPullToRefresh.update(it) } }
                         Text(stringResource(R.string.npmorphe_browser_quick_actions), style = MaterialTheme.typography.titleSmall)
-                        listOf(
+                        val actionLabels = mapOf(
                             "FORWARD" to R.string.npmorphe_browser_action_forward,
                             "BOOKMARK" to R.string.npmorphe_browser_action_bookmark,
                             "DOWNLOADS" to R.string.npmorphe_downloads_title,
                             "REFRESH" to R.string.refresh,
                             "SHARE" to R.string.share
-                        ).forEach { (key, label) ->
-                            BrowserSwitchRow(stringResource(label), key in quickActions) { enabled ->
+                        )
+                        val actionOrder = remember(quickActionOrder) {
+                            (quickActionOrder.split(',').map { it.trim() }.filter { it in actionLabels } + actionLabels.keys.filterNot { it in quickActionOrder.split(',') }).distinct()
+                        }
+                        actionOrder.forEachIndexed { index, key ->
+                            BrowserSwitchRow(stringResource(actionLabels.getValue(key)), key in quickActions) { enabled ->
                                 scope.launch { preferences.browserQuickActions.update(if (enabled) quickActions + key else quickActions - key) }
+                            }
+                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                IconButton(enabled = index > 0, onClick = {
+                                    val changed = actionOrder.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                    scope.launch { preferences.browserQuickActionOrder.update(changed.joinToString(",")) }
+                                }) { Icon(MaterialSymbols.Rounded.Arrow_upward, contentDescription = stringResource(R.string.npweb_quick_move_up)) }
+                                IconButton(enabled = index < actionOrder.lastIndex, onClick = {
+                                    val changed = actionOrder.toMutableList().apply { add(index + 1, removeAt(index)) }
+                                    scope.launch { preferences.browserQuickActionOrder.update(changed.joinToString(",")) }
+                                }) { Icon(MaterialSymbols.Rounded.Arrow_downward, contentDescription = stringResource(R.string.npweb_quick_move_down)) }
                             }
                         }
                     }
@@ -279,6 +307,8 @@ private fun BrowserSettingsScreen(
                             stringResource(R.string.npmorphe_browser_user_agent),
                             stringResource(when (userAgentMode) {
                                 "DESKTOP" -> R.string.npmorphe_browser_user_agent_desktop
+                                "IOS" -> R.string.npweb_ios_user_agent
+                                "TABLET" -> R.string.npweb_tablet_user_agent
                                 "CUSTOM" -> R.string.npmorphe_browser_user_agent_custom
                                 else -> R.string.npmorphe_browser_user_agent_mobile
                             })
@@ -317,6 +347,12 @@ private fun BrowserSettingsScreen(
                         OutlinedButton(onClick = { showClearDataDialog = true }) {
                             Text(stringResource(R.string.npmorphe_browser_clear_browsing_data))
                         }
+                    }
+                }
+                item {
+                    SettingsCard {
+                        Text(stringResource(R.string.npweb_about_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.npweb_about_summary), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -461,6 +497,7 @@ private fun BrowserSettingsScreen(
         val options = when (choice) {
             "engine" -> BrowserSearchEngine.entries.map { engine -> engine.name to engine.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase) }
             "startup" -> listOf(
+                "HOME" to context.getString(R.string.npweb_startup_home),
                 "LAST_VISITED" to context.getString(R.string.npmorphe_browser_startup_last),
                 "DEFAULT_APK" to context.getString(R.string.npmorphe_browser_startup_apk),
                 "BLANK" to context.getString(R.string.npmorphe_browser_startup_blank),
@@ -469,6 +506,8 @@ private fun BrowserSettingsScreen(
             "agent" -> listOf(
                 "MOBILE" to context.getString(R.string.npmorphe_browser_user_agent_mobile),
                 "DESKTOP" to context.getString(R.string.npmorphe_browser_user_agent_desktop),
+                "IOS" to context.getString(R.string.npweb_ios_user_agent),
+                "TABLET" to context.getString(R.string.npweb_tablet_user_agent),
                 "CUSTOM" to context.getString(R.string.npmorphe_browser_user_agent_custom)
             )
             else -> DownloadAutoDeleteMode.entries.map { mode -> mode.name to context.getString(when (mode) {

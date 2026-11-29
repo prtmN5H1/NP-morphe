@@ -19,6 +19,7 @@ enum class BrowserSearchEngine(val template: String) {
     DUCKDUCKGO("https://duckduckgo.com/?q={query}"),
     BRAVE("https://search.brave.com/search?q={query}"),
     BING("https://www.bing.com/search?q={query}"),
+    YAHOO("https://search.yahoo.com/search?p={query}"),
     CUSTOM("");
 
     companion object {
@@ -81,7 +82,8 @@ data class BrowserDataSnapshot(
     val adBlockEnabled: Boolean = true,
     val bookmarks: List<BrowserBookmark> = emptyList(),
     val history: List<BrowserHistoryEntry> = emptyList(),
-    val userScripts: List<BrowserUserScript> = emptyList()
+    val userScripts: List<BrowserUserScript> = emptyList(),
+    val customSearchName: String = "Custom"
 ) {
     fun searchUrl(query: String): String {
         val template = if (searchEngine == BrowserSearchEngine.CUSTOM) customSearchUrl else searchEngine.template
@@ -100,8 +102,12 @@ class BrowserDataRepository(
     private val _state = MutableStateFlow(read())
     val state: StateFlow<BrowserDataSnapshot> = _state.asStateFlow()
 
-    fun setSearchEngine(engine: BrowserSearchEngine, customUrl: String = _state.value.customSearchUrl) = mutate {
-        it.copy(searchEngine = engine, customSearchUrl = customUrl.trim())
+    fun setSearchEngine(
+        engine: BrowserSearchEngine,
+        customUrl: String = _state.value.customSearchUrl,
+        customName: String = _state.value.customSearchName
+    ) = mutate {
+        it.copy(searchEngine = engine, customSearchUrl = customUrl.trim(), customSearchName = customName.trim().ifBlank { "Custom" })
     }
 
     fun setAdBlockEnabled(enabled: Boolean) = mutate { it.copy(adBlockEnabled = enabled) }
@@ -255,6 +261,7 @@ class BrowserDataRepository(
         put("version", 1)
         put("searchEngine", snapshot.searchEngine.name)
         put("customSearchUrl", snapshot.customSearchUrl)
+        put("customSearchName", snapshot.customSearchName)
         put("adBlockEnabled", snapshot.adBlockEnabled)
         put("bookmarks", JSONArray().apply { snapshot.bookmarks.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("pinned", it.pinned).put("parentFolderId", it.parentFolderId).put("isFolder", it.isFolder)) } })
         put("history", JSONArray().apply { snapshot.history.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("visitedAt", it.visitedAt)) } })
@@ -268,6 +275,7 @@ class BrowserDataRepository(
     private fun decode(json: JSONObject) = BrowserDataSnapshot(
         searchEngine = BrowserSearchEngine.parse(json.optString("searchEngine")),
         customSearchUrl = json.optString("customSearchUrl"),
+        customSearchName = json.optString("customSearchName", "Custom").ifBlank { "Custom" },
         adBlockEnabled = json.optBoolean("adBlockEnabled", true),
         bookmarks = json.optJSONArray("bookmarks").objects().mapNotNull { obj ->
             val isFolder = obj.optBoolean("isFolder", false)
